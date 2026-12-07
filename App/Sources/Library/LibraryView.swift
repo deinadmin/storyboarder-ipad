@@ -1,0 +1,254 @@
+import SwiftUI
+import StoryboardKit
+
+/// The lobby: projects as lit film frames in a dark screening room.
+struct LibraryView: View {
+    @Environment(ProjectLibrary.self) private var library
+    var namespace: Namespace.ID
+    var open: (ProjectLibrary.Entry) -> Void
+
+    @State private var showNew = false
+    @State private var showImporter = false
+    @State private var pendingDelete: ProjectLibrary.Entry?
+    @State private var focusTint: Color = Theme.tally
+
+    var body: some View {
+        ZStack {
+            RoomBackground(dim: RoomLevel.library, tint: focusTint)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 36) {
+                    header
+                    if library.entries.isEmpty && !library.isLoading {
+                        emptyState
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 32)], spacing: 40) {
+                            ForEach(library.entries) { entry in
+                                ProjectCard(entry: entry, namespace: namespace, onTint: { focusTint = $0 })
+                                    .onTapGesture { open(entry) }
+                                    .contextMenu { menu(for: entry) }
+                                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 44)
+                .padding(.vertical, 36)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .preferredColorScheme(.dark)
+        .toolbar(.hidden, for: .navigationBar)
+        .task { await library.refresh() }
+        .refreshable { await library.refresh() }
+        .sheet(isPresented: $showNew) {
+            NewProjectSheet { entry in
+                showNew = false
+                Task { try? await Task.sleep(for: .milliseconds(350)); open(entry) }
+            }
+        }
+        .projectImporter(isPresented: $showImporter, onOpen: open)
+        .confirmationDialog(deleteTitle, isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+            if let entry = pendingDelete {
+                Button(entry.isExternal ? "Remove from Library" : "Delete Project", role: .destructive) { library.delete(entry) }
+            }
+        } message: {
+            if let entry = pendingDelete, !entry.isExternal {
+                Text("“\(entry.name)” and all of its drawings will be deleted from this iPad.")
+            }
+        }
+    }
+
+    private var deleteTitle: String {
+        guard let entry = pendingDelete else { return "" }
+        return entry.isExternal ? "Remove “\(entry.name)”?" : "Delete “\(entry.name)”?"
+    }
+
+    private var header: some View {
+        HStack(alignment: .lastTextBaseline) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    TallyLight()
+                    Text("Storyboarder")
+                        .font(Theme.title(54))
+                        .foregroundStyle(.white)
+                }
+                Text(library.entries.count == 1 ? "1 PROJECT" : "\(library.entries.count) PROJECTS")
+                    .font(Theme.mono(12, weight: .semibold))
+                    .tracking(2)
+                    .foregroundStyle(.white.opacity(0.45))
+                    .contentTransition(.numericText())
+            }
+            Spacer()
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button { showImporter = true } label: {
+                        Label("Open", systemImage: "folder")
+                            .padding(.horizontal, 6)
+                    }
+                    .buttonStyle(.glass)
+                    .keyboardShortcut("o")
+                    Button { showNew = true } label: {
+                        Label("New Project", systemImage: "plus")
+                            .padding(.horizontal, 6)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut("n")
+                }
+                .controlSize(.large)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 64, weight: .thin))
+                .symbolEffect(.breathe)
+            Text("Every film starts with a first frame.")
+                .font(Theme.title(26))
+            Text("Create a project, or open a Storyboarder folder from Files.")
+                .foregroundStyle(.white.opacity(0.55))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 120)
+    }
+
+    @ViewBuilder
+    private func menu(for entry: ProjectLibrary.Entry) -> some View {
+        Button("Open", systemImage: "arrow.up.right.square") { open(entry) }
+        Divider()
+        Button(entry.isExternal ? "Remove from Library" : "Delete", systemImage: "trash", role: .destructive) {
+            pendingDelete = entry
+        }
+    }
+}
+
+/// The little record light next to the title. It glows softly, like a camera waiting to roll.
+struct TallyLight: View {
+    var body: some View {
+        Circle()
+            .fill(Theme.tally)
+            .frame(width: 12, height: 12)
+            .shadow(color: Theme.tally.opacity(0.9), radius: 8)
+            .phaseAnimator([0.55, 1.0]) { view, phase in
+                view.opacity(phase)
+            } animation: { _ in .easeInOut(duration: 1.6) }
+            .accessibilityHidden(true)
+    }
+}
+
+/// A project, presented as a lit film frame. Tilts toward the pointer.
+struct ProjectCard: View {
+    let entry: ProjectLibrary.Entry
+    var namespace: Namespace.ID
+    var onTint: (Color) -> Void
+    @State private var poster: CGImage?
+    @State private var tilt: CGSize = .zero
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            FilmFrame {
+                ZStack {
+                    Color.black
+                    if let poster {
+                        Image(decorative: poster, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .transition(.opacity.combined(with: .scale(scale: 1.04)))
+                    }
+                }
+            }
+            .matchedTransitionSource(id: entry.id, in: namespace) { src in
+                src.clipShape(.rect(cornerRadius: 14))
+            }
+            .rotation3DEffect(.degrees(tilt.width), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            .rotation3DEffect(.degrees(-tilt.height), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+            .shadow(color: .white.opacity(hovering ? 0.16 : 0.06), radius: hovering ? 40 : 24)
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let p):
+                    hovering = true
+                    withAnimation(.interactiveSpring) {
+                        tilt = CGSize(width: (p.x / 400 - 0.5) * 8, height: (p.y / 220 - 0.5) * 6)
+                    }
+                case .ended:
+                    hovering = false
+                    withAnimation(Theme.snap) { tilt = .zero }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(entry.name)
+                        .font(Theme.title(22))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if entry.isExternal {
+                        Image(systemName: "externaldrive.connected.to.line.below")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.4))
+                            .help("Opened from Files")
+                    }
+                }
+                Text(subtitle)
+                    .font(Theme.mono(11))
+                    .tracking(0.5)
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            .padding(.horizontal, 4)
+        }
+        .contentShape(.rect)
+        .hoverEffect(.highlight)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.name), \(subtitle)")
+        .accessibilityAddTraits(.isButton)
+        .task(id: entry.modified) {
+            let e = entry
+            let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let board = e.firstBoard else { return nil }
+                return BoardRenderer.preview(board: board, store: e.store, aspectRatio: e.aspectRatio, maxPixel: 900)
+            }.value
+            withAnimation(.easeOut(duration: 0.4)) { poster = image }
+        }
+        .onChange(of: hovering) { _, isHovering in
+            guard isHovering, let poster else { return }
+            let avg = BoardRenderer.averageColor(of: poster)
+            onTint(Color(rgb: (pow(avg.r, 3), pow(avg.g, 3), pow(avg.b, 3))))
+        }
+    }
+
+    private var subtitle: String {
+        let boards = entry.boardCount == 1 ? "1 BOARD" : "\(entry.boardCount) BOARDS"
+        let shots = entry.shotCount == 1 ? "1 SHOT" : "\(entry.shotCount) SHOTS"
+        return "\(boards) · \(shots) · \(Timing.format(ms: entry.duration)) · \(ratioLabel(entry.aspectRatio))"
+    }
+}
+
+func ratioLabel(_ ar: Double) -> String {
+    if abs(ar - 16.0 / 9.0) < 0.01 { return "16:9" }
+    if abs(ar - 9.0 / 16.0) < 0.01 { return "9:16" }
+    if abs(ar - 4.0 / 3.0) < 0.01 { return "4:3" }
+    if abs(ar - 1) < 0.01 { return "1:1" }
+    return String(format: "%.2f:1", ar)
+}
+
+/// Film-stock framing: black stock, sprocket holes, a cinema-letterboxed picture.
+struct FilmFrame<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SprocketEdge(color: .white.opacity(0.18))
+            content
+                .aspectRatio(1.85, contentMode: .fit)
+                .clipShape(.rect(cornerRadius: 3))
+                .padding(.horizontal, 10)
+            SprocketEdge(color: .white.opacity(0.18))
+        }
+        .padding(.vertical, 2)
+        .background(Color(white: 0.06), in: .rect(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.08)))
+    }
+}
