@@ -42,6 +42,7 @@ struct WorkspaceView: View {
     @Namespace private var boardSpace
     @State private var lit = false
     @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     private var dim: Double { lit ? session.mode.roomLevel : RoomLevel.library }
 
@@ -81,14 +82,25 @@ struct WorkspaceView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onKeyPress(.leftArrow) { withAnimation(Theme.snap) { session.step(-1) }; return .handled }
-        .onKeyPress(.rightArrow) { withAnimation(Theme.snap) { session.step(1) }; return .handled }
+        .onKeyPress(.leftArrow, phases: .down) { press in
+            if press.modifiers.contains(.option) { session.moveCurrent(by: -1) } else { withAnimation(Theme.snap) { session.step(-1) } }
+            return .handled
+        }
+        .onKeyPress(.rightArrow, phases: .down) { press in
+            if press.modifiers.contains(.option) { session.moveCurrent(by: 1) } else { withAnimation(Theme.snap) { session.step(1) } }
+            return .handled
+        }
+        .onKeyPress(characters: ["N"]) { _ in session.newBoard(before: true); return .handled }
         .onKeyPress(.space) { session.toggleScreening(); return .handled }
         .onKeyPress(.escape) {
             guard session.mode != .draw else { return .ignored }
             session.mode = .draw
             return .handled
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { Task { await session.save() } }
+        }
+        .onDisappear { Task { await session.save() } }
         .onAppear {
             focused = true
             Task {
@@ -102,23 +114,5 @@ struct WorkspaceView: View {
 extension ProjectSession {
     func toggleScreening() {
         mode = mode == .screening ? .draw : .screening
-    }
-}
-
-/// Draw mode's board on the paper desk. (The live Metal canvas replaces the preview in M2.)
-struct StageView: View {
-    @Environment(ProjectSession.self) private var session
-    var namespace: Namespace.ID
-
-    var body: some View {
-        if let board = session.currentBoard {
-            BoardImage(board: board, maxPixel: 2048)
-                .clipShape(.rect(cornerRadius: 3))
-                .matchedGeometryEffect(id: board.uid, in: namespace)
-                .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-                .shadow(color: .black.opacity(0.16), radius: 30, y: 18)
-                .padding(EdgeInsets(top: 96, leading: 112, bottom: 136, trailing: 112))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
     }
 }

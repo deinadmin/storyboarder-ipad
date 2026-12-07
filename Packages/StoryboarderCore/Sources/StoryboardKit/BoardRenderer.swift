@@ -13,17 +13,21 @@ public enum BoardRenderer {
 
     /// Flattens a board onto white. `maxPixel` limits the longest side of the result.
     public static func flatten(board: Board, store: ProjectStore, aspectRatio: Double,
-                               maxPixel: Int? = nil, includeNotes: Bool = true) -> CGImage? {
+                               maxPixel: Int? = nil, includeNotes: Bool = true,
+                               includeReference: Bool = true, background: Bool = true) -> CGImage? {
         let (cw, ch) = Geometry.canvasSize(aspectRatio: aspectRatio)
         let scale = maxPixel.map { min(1, Double($0) / Double(max(cw, ch))) } ?? 1
         let w = max(1, Int((Double(cw) * scale).rounded())), h = max(1, Int((Double(ch) * scale).rounded()))
         guard let ctx = makeContext(width: w, height: h) else { return nil }
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        if background {
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        }
         ctx.interpolationQuality = .high
         let layers = board.layers
         for key in LayerKey.allCases {
             if key == .notes && !includeNotes { continue }
+            if key == .reference && !includeReference { continue }
             guard let ref = layers[key], let image = ImageDecoding.image(at: store.imageURL(ref.url)) else { continue }
             let opacity = key == .reference ? (ref.opacity ?? LayerKey.defaultReferenceOpacity) : 1
             ctx.setAlpha(opacity)

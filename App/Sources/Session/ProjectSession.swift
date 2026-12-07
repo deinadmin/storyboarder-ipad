@@ -1,5 +1,6 @@
 import SwiftUI
 import StoryboardKit
+import BrushEngine
 
 enum WorkspaceMode: String, Hashable, CaseIterable {
     case draw, overview, screening
@@ -13,38 +14,65 @@ enum WorkspaceMode: String, Hashable, CaseIterable {
     }
 }
 
-/// One open project: the scene model, the current board, previews and (later) drawing state.
+/// One open project: the scene model, the current board, drawing state, undo and saving.
 @Observable
 final class ProjectSession {
     let store: ProjectStore
     var file: ProjectFile
     var currentIndex: Int = 0 {
-        didSet { if currentIndex != oldValue { updateAmbientTint() } }
+        didSet { if currentIndex != oldValue { currentBoardChanged() } }
     }
     var mode: WorkspaceMode = .draw
-    /// Bumped per board when its pixels change, so previews reload.
-    private(set) var revisions: [String: Int] = [:]
     var ambientTint: Color = Theme.tally
 
+    /// Bumped per board when its pixels change, so previews reload.
+    private(set) var revisions: [String: Int] = [:]
     let previews = PreviewCache()
-    var metadataDirty = false
+    @ObservationIgnored private var liveFlats: [String: CGImage] = [:]
+
+    // Drawing
+    let engine: CanvasEngine?
+    private(set) var loadedUID: String?
+    var tool: Tool = .pencil { didSet { applyTool() } }
+    var toolSettings: [Tool: ToolSettings] = [:] { didSet { applyTool(); persistTools() } }
+    var previousTool: Tool = .pencil
+    var isStroking = false
+    var showInspector = false
+    var onionSkin = false { didSet { engine?.onionEnabled = onionSkin; refreshOnion() } }
+    var hiddenLayers: Set<LayerKey> = [] { didSet { engine?.hiddenLayers = hiddenLayers } }
+
+    // Undo
+    let history = History()
+    @ObservationIgnored var reorderSnapshot: History.BoardsSnapshot?
+
+    // Saving
+    private(set) var isSaving = false
+    private(set) var lastSaveError: String?
+    @ObservationIgnored private var metadataDirty = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var liveFlatTask: Task<Void, Never>?
 
     var name: String { store.name }
     var aspectRatio: Double { file.aspectRatio }
     var boards: [Board] { file.boards }
     var currentBoard: Board? { file.boards.indices.contains(currentIndex) ? file.boards[currentIndex] : nil }
+    var settings: ToolSettings { toolSettings[tool] ?? tool.defaults }
 
     init(store: ProjectStore, file: ProjectFile) {
         self.store = store
         self.file = file
-        updateAmbientTint()
+        engine = CanvasEngine(aspectRatio: file.aspectRatio)
+        toolSettings = Self.loadTools()
+        engine?.strokeCommitted = { [weak self] edit, length in self?.strokeCommitted(edit, length: length) }
+        applyTool()
+        currentBoardChanged()
     }
 
     static func open(_ entry: ProjectLibrary.Entry) async throws -> ProjectSession {
         let store = entry.store
         let result = try await store.load()
         let session = ProjectSession(store: store, file: result.file)
-        if result.migrated { session.metadataDirty = true }
+        if result.migrated { session.metadataDirty = true; session.scheduleSave() }
         return session
     }
 
@@ -59,21 +87,179 @@ final class ProjectSession {
         select(min(max(0, currentIndex + delta), file.boards.count - 1))
     }
 
+    func index(of uid: String) -> Int? { file.boards.firstIndex { $0.uid == uid } }
+
+    /// After list edits the index may be unchanged while the board under it is different.
+    func syncCurrentBoard() {
+        if engine?.current?.uid != currentBoard?.uid { currentBoardChanged() }
+    }
+
+    private func currentBoardChanged() {
+        updateAmbientTint()
+        loadCurrentBoard()
+        refreshOnion()
+    }
+
+    // MARK: Loading board pixels
+
+    var canvasReady: Bool { loadedUID == currentBoard?.uid }
+
+    private func loadCurrentBoard() {
+        guard let engine, let board = currentBoard else { return }
+        let uid = board.uid
+        if engine.show(uid: uid, referenceOpacity: board.referenceOpacity) {
+            loadedUID = uid
+            return
+        }
+        loadedUID = nil
+        let store = store, size = engine.workingSize, layers = board.layers
+        Task {
+            let decoded = await Task.detached(priority: .userInitiated) { () -> [(LayerKey, PixelBuffer)] in
+                layers.compactMap { key, ref in
+                    guard let image = store.image(ref.url),
+                          let pixels = PixelBuffer(image: image, width: size.width, height: size.height),
+                          !pixels.isEmpty else { return nil }
+                    return (key, pixels)
+                }
+            }.value
+            guard let canvas = engine.canvas(for: uid), canvas.presentLayers.isEmpty else {
+                if currentBoard?.uid == uid { loadedUID = uid }
+                return
+            }
+            for (key, pixels) in decoded { canvas.upload(key, pixels) }
+            if currentBoard?.uid == uid {
+                withAnimation(.easeOut(duration: 0.2)) { loadedUID = uid }
+                engine.show(uid: uid, referenceOpacity: board.referenceOpacity)
+            }
+        }
+    }
+
+    // MARK: Tools
+
+    private func applyTool() {
+        engine?.tool = tool
+        engine?.settings = settings
+    }
+
+    func selectTool(_ new: Tool) {
+        guard new != tool else { return }
+        previousTool = tool
+        tool = new
+    }
+
+    func swapToPreviousTool() {
+        selectTool(tool == .eraser ? previousTool : .eraser)
+    }
+
+    func updateSettings(_ change: (inout ToolSettings) -> Void) {
+        var s = settings
+        change(&s)
+        toolSettings[tool] = s
+    }
+
+    private static let toolsKey = "toolSettings.v1"
+
+    private static func loadTools() -> [Tool: ToolSettings] {
+        guard let data = UserDefaults.standard.data(forKey: toolsKey),
+              let decoded = try? JSONDecoder().decode([String: ToolSettings].self, from: data) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: decoded.compactMap { k, v in Tool(rawValue: k).map { ($0, v) } })
+    }
+
+    private func persistTools() {
+        let raw = Dictionary(uniqueKeysWithValues: toolSettings.map { ($0.key.rawValue, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { UserDefaults.standard.set(data, forKey: Self.toolsKey) }
+    }
+
+    // MARK: Strokes, undo
+
+    private func strokeCommitted(_ edit: PixelEdit, length: Double) {
+        history.push(.pixels(edit))
+        if let i = index(of: edit.boardUID) {
+            file.boards[i].lineMileage += length
+            for key in edit.layers { file.boards[i].ensureLayer(key) }
+        }
+        pixelsChanged(edit.boardUID)
+    }
+
+    func undo() { perform(history.popUndo(), undo: true) }
+    func redo() { perform(history.popRedo(), undo: false) }
+
+    private func perform(_ item: History.Item?, undo: Bool) {
+        guard let item else { return }
+        switch item {
+        case .pixels(let edit):
+            guard let engine, engine.isResident(edit.boardUID), let i = index(of: edit.boardUID) else { return }
+            if i != currentIndex { withAnimation(Theme.snap) { select(i) } }
+            engine.apply(edit, undo: undo)
+            pixelsChanged(edit.boardUID)
+        case .boards(let before, let after):
+            let snapshot = undo ? before : after
+            withAnimation(Theme.morph) {
+                file.boards = snapshot.boards
+                Timing.renumber(&file)
+                select(min(snapshot.currentIndex, file.boards.count - 1))
+            }
+            syncCurrentBoard()
+            metadataChanged()
+        }
+    }
+
+    /// Records a board-list change (reorder, insert, delete, metadata) for undo.
+    func recordBoards(_ change: () -> Void) {
+        let before = History.BoardsSnapshot(boards: file.boards, currentIndex: currentIndex)
+        change()
+        Timing.renumber(&file)
+        syncCurrentBoard()
+        let after = History.BoardsSnapshot(boards: file.boards, currentIndex: currentIndex)
+        guard before.boards != after.boards else { return }
+        history.push(.boards(before: before, after: after))
+        metadataChanged()
+    }
+
+    // MARK: Change tracking
+
+    func pushHistory(before: History.BoardsSnapshot) {
+        let after = History.BoardsSnapshot(boards: file.boards, currentIndex: currentIndex)
+        guard before.boards != after.boards else { return }
+        history.push(.boards(before: before, after: after))
+    }
+
+    func metadataChanged() {
+        metadataDirty = true
+        scheduleSave()
+    }
+
+    private func pixelsChanged(_ uid: String) {
+        revisions[uid, default: 0] += 1
+        scheduleLiveFlat(uid)
+        scheduleSave()
+    }
+
+    /// Re-renders a board's preview from the GPU shortly after edits.
+    private func scheduleLiveFlat(_ uid: String) {
+        liveFlatTask?.cancel()
+        liveFlatTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let engine, let pixels = engine.flatten(uid: uid) else { return }
+            let image = await Task.detached { pixels.scaled(width: pixels.width / 2, height: pixels.height / 2) }.value
+            liveFlats[uid] = image
+            previews.invalidate(uid: uid)
+            revisions[uid, default: 0] += 1
+            if uid == currentBoard?.uid { updateAmbientTint() }
+        }
+    }
+
     // MARK: Previews
 
     func revision(of board: Board) -> Int { revisions[board.uid, default: 0] }
 
-    func markPixelsChanged(_ uid: String) {
-        revisions[uid, default: 0] += 1
-        previews.invalidate(uid: uid)
-    }
-
     func preview(for board: Board, maxPixel: Int) async -> CGImage? {
         let key = PreviewCache.Key(uid: board.uid, revision: revision(of: board), bucket: PreviewCache.bucket(maxPixel))
         if let hit = previews.image(for: key) { return hit }
-        let store = store, ar = aspectRatio, b = board, px = key.bucket
-        let image = await Task.detached(priority: .userInitiated) {
-            BoardRenderer.preview(board: b, store: store, aspectRatio: ar, maxPixel: px)
+        let store = store, ar = aspectRatio, b = board, px = key.bucket, live = liveFlats[board.uid]
+        let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            if let live { return ImageScaling.fit(live, maxPixel: px) }
+            return BoardRenderer.preview(board: b, store: store, aspectRatio: ar, maxPixel: px)
         }.value
         if let image { previews.insert(image, for: key) }
         return image
@@ -88,6 +274,135 @@ final class ProjectSession {
             let boosted = (r: pow(avg.r, 3), g: pow(avg.g, 3), b: pow(avg.b, 3))
             withAnimation(.easeInOut(duration: 1.2)) { ambientTint = Color(rgb: boosted) }
         }
+    }
+
+    // MARK: Onion skin
+
+    private func refreshOnion() {
+        guard let engine else { return }
+        guard onionSkin else { engine.onionSkin = (nil, nil); return }
+        let neighbours = [currentIndex - 1, currentIndex + 1].map { file.boards.indices.contains($0) ? file.boards[$0] : nil }
+        let store = store, ar = aspectRatio
+        let flats: [CGImage?] = neighbours.map { board in
+            guard let board, let pixels = engine.flatten(uid: board.uid, includeNotes: false, includeReference: false, background: false) else { return nil }
+            return pixels.scaled(width: pixels.width / 2, height: pixels.height / 2)
+        }
+        engine.onionSkin = (flats[0], flats[1])
+        // Boards not on the GPU are decoded from disk.
+        let missing = neighbours.enumerated().filter { flats[$0.offset] == nil && $0.element != nil }
+        guard !missing.isEmpty else { return }
+        let uid = currentBoard?.uid
+        Task {
+            var result = (flats[0], flats[1])
+            for (offset, board) in missing {
+                guard let board else { continue }
+                let image = await Task.detached {
+                    BoardRenderer.flatten(board: board, store: store, aspectRatio: ar, maxPixel: 1800, includeNotes: false, includeReference: false, background: false)
+                }.value
+                if offset == 0 { result.0 = image } else { result.1 = image }
+            }
+            guard onionSkin, currentBoard?.uid == uid else { return }
+            engine.onionSkin = result
+        }
+    }
+
+    // MARK: Saving
+
+    func scheduleSave(after delay: Duration = .seconds(2)) {
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await save()
+        }
+    }
+
+    /// Writes dirty layers (downsampled to file resolution), posterframes, thumbnails and the
+    /// scene JSON. Safe to call often; only changed boards are encoded.
+    func save() async {
+        guard !isSaving else { scheduleSave(after: .milliseconds(500)); return }
+        let dirty = engine?.dirtyCanvases ?? []
+        guard metadataDirty || !dirty.isEmpty else { return }
+        isSaving = true
+        defer { isSaving = false }
+        engine?.finishGPUWork()
+
+        struct Job: Sendable {
+            var layers: [(String, PixelBuffer)]
+            var flat: PixelBuffer?
+            var posterframe: String
+            var thumbnail: String
+        }
+        var jobs: [Job] = []
+        var cleaned: [(BoardCanvas, Set<LayerKey>)] = []
+        let now = Date.now
+        for canvas in dirty {
+            guard let i = index(of: canvas.uid) else { continue }
+            let keys = canvas.dirtyLayers
+            var layers: [(String, PixelBuffer)] = []
+            for key in keys {
+                let ref = file.boards[i].ensureLayer(key)
+                let pixels = canvas.readback(key) ?? PixelBuffer(empty: engine!.workingSize)
+                layers.append((ref.url, pixels))
+            }
+            file.boards[i].lastEdited = (now.timeIntervalSince1970 * 1000).rounded()
+            let url = file.boards[i].url
+            jobs.append(Job(layers: layers, flat: engine?.flatten(uid: canvas.uid),
+                            posterframe: Filenames.posterframe(boardURL: url), thumbnail: Filenames.thumbnail(boardURL: url)))
+            cleaned.append((canvas, keys))
+            canvas.markClean(keys)
+        }
+        metadataDirty = false
+        let snapshot = file
+        let fileSize = engine?.fileSize ?? Geometry.canvasSize(aspectRatio: aspectRatio)
+        let thumbSize = Geometry.thumbnailSize(aspectRatio: aspectRatio)
+        do {
+            let writes = await Task.detached(priority: .utility) { () -> [ProjectStore.ImageWrite] in
+                var writes: [ProjectStore.ImageWrite] = []
+                for job in jobs {
+                    for (name, pixels) in job.layers {
+                        if let img = pixels.scaled(width: fileSize.width, height: fileSize.height), let png = ImageDecoding.pngData(img) {
+                            writes.append(.init(filename: name, data: png))
+                        }
+                    }
+                    if let flat = job.flat {
+                        if let img = flat.scaled(width: fileSize.width, height: fileSize.height), let jpg = ImageDecoding.jpegData(img, quality: 0.86) {
+                            writes.append(.init(filename: job.posterframe, data: jpg))
+                        }
+                        if let img = flat.scaled(width: thumbSize.width, height: thumbSize.height), let png = ImageDecoding.pngData(img) {
+                            writes.append(.init(filename: job.thumbnail, data: png))
+                        }
+                    }
+                }
+                return writes
+            }.value
+            try await store.save(snapshot, images: writes)
+            lastSaveError = nil
+        } catch {
+            lastSaveError = error.localizedDescription
+            metadataDirty = true
+            for (canvas, keys) in cleaned { canvas.markDirtyAgain(keys) }
+        }
+    }
+}
+
+extension PixelBuffer {
+    init(empty size: (width: Int, height: Int)) {
+        self.init(width: size.width, height: size.height, bytes: Data(count: size.width * size.height * 4))
+    }
+}
+
+enum ImageScaling {
+    nonisolated static func fit(_ image: CGImage, maxPixel: Int) -> CGImage? {
+        let s = min(1, Double(maxPixel) / Double(max(image.width, image.height)))
+        if s >= 1 { return image }
+        let w = max(1, Int(Double(image.width) * s)), h = max(1, Int(Double(image.height) * s))
+        guard let ctx = BoardRenderer.makeContext(width: w, height: h) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 }
 

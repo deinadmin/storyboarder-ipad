@@ -35,8 +35,8 @@ struct WorkspaceTopBar: View {
 
             Spacer(minLength: 20)
 
-            // Right side is filled by editor tools in later milestones; keep balance.
-            Color.clear.frame(width: 160, height: 1)
+            EditorActions()
+                .frame(minWidth: 220, alignment: .trailing)
         }
         .padding(.horizontal, 24)
         .padding(.top, 12)
@@ -89,4 +89,56 @@ struct ModeSwitcher: View {
     }
 
     private func index(of mode: WorkspaceMode) -> Int { items.firstIndex { $0.0 == mode } ?? 0 }
+}
+
+/// Undo/redo and canvas toggles.
+struct EditorActions: View {
+    @Environment(ProjectSession.self) private var session
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    iconButton("arrow.uturn.backward", "Undo", enabled: session.history.canUndo) { session.undo() }
+                        .keyboardShortcut("z", modifiers: .command)
+                    iconButton("arrow.uturn.forward", "Redo", enabled: session.history.canRedo) { session.redo() }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+                .glassEffect(.regular.interactive(), in: .capsule)
+
+                if session.mode == .draw {
+                    iconButton(session.onionSkin ? "circle.lefthalf.filled.righthalf.striped.horizontal" : "circle.lefthalf.striped.horizontal",
+                               "Onion Skin", enabled: true, active: session.onionSkin) {
+                        withAnimation(Theme.snap) { session.onionSkin.toggle() }
+                    }
+                    .keyboardShortcut("o", modifiers: [])
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .transition(.scale.combined(with: .opacity))
+
+                    iconButton("sidebar.right", "Inspector", enabled: true, active: session.showInspector) {
+                        withAnimation(Theme.morph) { session.showInspector.toggle() }
+                    }
+                    .keyboardShortcut("i", modifiers: .command)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+        }
+        .animation(Theme.snap, value: session.mode)
+    }
+
+    private func iconButton(_ symbol: String, _ label: String, enabled: Bool, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(active ? Theme.tally : .primary)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityLabel(label)
+        .help(label)
+    }
 }
