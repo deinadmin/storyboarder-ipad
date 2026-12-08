@@ -9,12 +9,17 @@ final class HoverState {
     var zOffset: CGFloat = 0
     /// View points per working canvas pixel.
     var canvasScale: CGFloat = 1
+    /// Working canvas px → view points.
+    var canvasToView: CGAffineTransform = .identity
+    /// The lasso being drawn, in canvas px.
+    var lasso: [CGPoint]?
 }
 
 struct CanvasHost: UIViewRepresentable {
     let session: ProjectSession
     let hover: HoverState
     var insets: EdgeInsets
+    var selecting: Bool
 
     func makeUIView(context: Context) -> CanvasView {
         let view = CanvasView()
@@ -34,7 +39,11 @@ struct CanvasHost: UIViewRepresentable {
         }
         view.onViewportChange = { [hover] t in
             hover.canvasScale = sqrt(t.a * t.a + t.b * t.b)
+            hover.canvasToView = t
         }
+        view.onLassoChange = { [hover] points in hover.lasso = points }
+        view.onSelectionChange = { [session] in session.refreshSelection() }
+        view.inputMode = selecting ? .select : .draw
         view.fitInsets = UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
         return view
     }
@@ -42,6 +51,7 @@ struct CanvasHost: UIViewRepresentable {
     func updateUIView(_ view: CanvasView, context: Context) {
         let ui = UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
         if view.fitInsets != ui { view.fitInsets = ui }
+        view.inputMode = selecting ? .select : .draw
     }
 }
 
@@ -51,7 +61,7 @@ struct HoverRing: View {
     @Environment(ProjectSession.self) private var session
 
     var body: some View {
-        if let p = hover.location, !session.isStroking {
+        if let p = hover.location, !session.isStroking, !session.selecting {
             let preset = Double(CanvasEngine.workingScale)
             let diameter = max(6, session.settings.size * preset * hover.canvasScale * 0.85)
             let color = session.tool == .eraser ? Color.gray : Color(rgb: (session.settings.color.r, session.settings.color.g, session.settings.color.b))

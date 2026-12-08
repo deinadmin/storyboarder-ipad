@@ -42,8 +42,10 @@ struct ToolRail: View {
             VStack(spacing: 12) {
                 VStack(spacing: 2) {
                     ForEach(Tool.allCases) { tool in
-                        ToolButton(tool: tool, selected: session.tool == tool, pill: pill)
+                        ToolButton(tool: tool, selected: session.tool == tool && !session.selecting, pill: pill)
                     }
+                    Divider().frame(width: 28).padding(.vertical, 3)
+                    LassoButton(selected: session.selecting, pill: pill)
                 }
                 .padding(5)
                 .glassEffect(.regular, in: .rect(cornerRadius: 28))
@@ -113,6 +115,7 @@ struct ToolRail: View {
             }
             Button("") { session.updateSettings { $0.size = Tool.stepSize($0.size, up: true) } }.keyboardShortcut("]", modifiers: [])
             Button("") { session.updateSettings { $0.size = Tool.stepSize($0.size, up: false) } }.keyboardShortcut("[", modifiers: [])
+            Button("") { withAnimation(Theme.snap) { session.setSelecting(!session.selecting) } }.keyboardShortcut("l", modifiers: [])
         }
         .opacity(0)
         .accessibilityHidden(true)
@@ -156,6 +159,38 @@ private struct ToolButton: View {
         .hoverEffect(.highlight)
         .help(tool.displayName)
         .accessibilityLabel(tool.displayName)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The lasso: select, then fill, erase, move, scale, rotate or flip what's inside.
+private struct LassoButton: View {
+    @Environment(ProjectSession.self) private var session
+    var selected: Bool
+    var pill: Namespace.ID
+
+    var body: some View {
+        Button {
+            withAnimation(Theme.snap) { session.setSelecting(!selected) }
+        } label: {
+            Image(systemName: "lasso")
+                .font(.system(size: 19, weight: selected ? .semibold : .regular))
+                .frame(width: 46, height: 46)
+                .symbolEffect(.bounce, value: selected)
+                .background {
+                    if selected {
+                        Circle()
+                            .fill(.primary.opacity(0.13))
+                            .matchedGeometryEffect(id: "pill", in: pill)
+                    }
+                }
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(selected ? Theme.tally : .primary)
+        .hoverEffect(.highlight)
+        .help("Lasso (L)")
+        .accessibilityLabel("Lasso")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

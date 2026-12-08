@@ -167,6 +167,13 @@ public struct Board: Identifiable, Hashable, Sendable {
         layer(.reference)?.opacity ?? LayerKey.defaultReferenceOpacity
     }
 
+    /// Sets the reference layer's opacity (only if the board has a reference layer).
+    public mutating func setReferenceOpacity(_ value: Double) {
+        guard var ref = layer(.reference) else { return }
+        ref.opacity = value
+        setLayer(.reference, ref)
+    }
+
     private mutating func setOptionalString(_ key: String, _ value: String) {
         if value.isEmpty, raw[key] == nil { return }
         raw[key] = .string(value)

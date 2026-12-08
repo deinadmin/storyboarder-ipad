@@ -181,3 +181,9 @@ fragment float4 copyFragment(QuadOut in [[stage_in]], texture2d<float> src [[tex
                              constant float &opacity [[buffer(0)]]) {
     return src.sample(linearSampler, in.uv) * opacity;
 }
+
+// Lifts a selection: the source layer's pixels inside the selection mask.
+fragment float4 maskedCopyFragment(QuadOut in [[stage_in]], texture2d<float> src [[texture(0)]],
+                                   texture2d<float> selection [[texture(1)]]) {
+    return src.sample(linearSampler, in.uv) * selection.sample(linearSampler, in.uv).r;
+}

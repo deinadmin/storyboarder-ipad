@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Testing
 import StoryboardKit
 @testable import BrushEngine
@@ -97,5 +98,73 @@ import StoryboardKit
         let fill = try #require(engine.current?.readback(.fill))
         #expect(coverage(ink) < 50)
         #expect(coverage(fill) < 50)
+    }
+
+    private func alpha(_ pixels: PixelBuffer, x: Int, y: Int) -> UInt8 {
+        pixels.bytes[(y * pixels.width + x) * 4 + 3]
+    }
+
+    @Test func fillAndEraseSelection() throws {
+        let engine = try #require(CanvasEngine(aspectRatio: 1))
+        engine.show(uid: "SEL1", referenceOpacity: 0.75)
+        engine.tool = .brush
+        engine.settings = Tool.brush.defaults
+        var edits = 0
+        engine.strokeCommitted = { _, _ in edits += 1 }
+        #expect(engine.select(polygon: [CGPoint(x: 100, y: 100), CGPoint(x: 500, y: 100), CGPoint(x: 500, y: 400), CGPoint(x: 100, y: 400)]))
+        engine.fillSelection()
+        engine.finishGPUWork()
+        let fill = try #require(engine.current?.readback(.fill))
+        #expect(alpha(fill, x: 300, y: 250) > 150)
+        #expect(alpha(fill, x: 700, y: 250) == 0)
+        #expect(alpha(fill, x: 300, y: 600) == 0) // rows aren't flipped
+        engine.eraseSelection()
+        engine.finishGPUWork()
+        #expect(alpha(try #require(engine.current?.readback(.fill)), x: 300, y: 250) == 0)
+        #expect(edits == 2)
+    }
+
+    @Test func moveSelectionIsOneUndoStep() throws {
+        let engine = try #require(CanvasEngine(aspectRatio: 1))
+        engine.show(uid: "SEL2", referenceOpacity: 0.75)
+        engine.tool = .brush
+        engine.settings = Tool.brush.defaults
+        var edits: [PixelEdit] = []
+        engine.strokeCommitted = { e, _ in edits.append(e) }
+        engine.select(polygon: [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), CGPoint(x: 300, y: 300), CGPoint(x: 100, y: 300)])
+        engine.fillSelection()
+        engine.liftSelection()
+        engine.floatingTransform = CGAffineTransform(translationX: 1000, y: 0)
+        engine.commitFloating()
+        engine.finishGPUWork()
+        var fill = try #require(engine.current?.readback(.fill))
+        #expect(alpha(fill, x: 200, y: 200) == 0)
+        #expect(alpha(fill, x: 1200, y: 200) > 150)
+        #expect(edits.count == 2)
+        // The selection followed the pixels.
+        #expect(engine.selectionContains(CGPoint(x: 1200, y: 200)))
+        engine.apply(edits[1], undo: true)
+        engine.finishGPUWork()
+        fill = try #require(engine.current?.readback(.fill))
+        #expect(alpha(fill, x: 200, y: 200) > 150)
+        #expect(alpha(fill, x: 1200, y: 200) == 0)
+    }
+
+    @Test func flipBoardMirrorsPixels() throws {
+        let engine = try #require(CanvasEngine(aspectRatio: 1))
+        engine.show(uid: "FLIP", referenceOpacity: 0.75)
+        engine.tool = .brush
+        engine.settings = Tool.brush.defaults
+        engine.select(polygon: [CGPoint(x: 0, y: 0), CGPoint(x: 200, y: 0), CGPoint(x: 200, y: 200), CGPoint(x: 0, y: 200)])
+        engine.fillSelection()
+        engine.deselect()
+        engine.flip(horizontal: true)
+        engine.finishGPUWork()
+        let fill = try #require(engine.current?.readback(.fill))
+        #expect(alpha(fill, x: 100, y: 100) == 0)
+        #expect(alpha(fill, x: fill.width - 100, y: 100) > 150)
+        engine.clear(layers: [.fill])
+        engine.finishGPUWork()
+        #expect(try #require(engine.current?.readback(.fill)).isEmpty)
     }
 }

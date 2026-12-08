@@ -32,6 +32,21 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
     public var onPinchOut: (() -> Void)?
     public var onStrokeActive: ((Bool) -> Void)?
     public var onViewportChange: ((CGAffineTransform) -> Void)?
+    /// The lasso being drawn (canvas px), or nil when it ends.
+    public var onLassoChange: (([CGPoint]?) -> Void)?
+    /// The selection or its placement changed.
+    public var onSelectionChange: (() -> Void)?
+
+    public enum InputMode { case draw, select }
+    public var inputMode: InputMode = .draw {
+        didSet {
+            guard inputMode != oldValue else { return }
+            engine?.cancelStroke()
+            drawingTouch = nil
+            lassoPoints = []
+            onLassoChange?(nil)
+        }
+    }
 
     /// Once a Pencil touches the screen, fingers stop drawing (like Notes and Procreate).
     public private(set) var pencilOnly = false
@@ -45,6 +60,10 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
     private var gestureStart: (scale: CGFloat, center: CGPoint, rotation: CGFloat, anchor: CGPoint)?
 
     private var drawingTouch: UITouch?
+    // Selection input
+    private var lassoPoints: [CGPoint] = []
+    private var dragStart: (point: CGPoint, transform: CGAffineTransform)?
+    private var selectionGestureStart: (transform: CGAffineTransform, anchor: CGPoint)?
     private var displayLink: CADisplayLink?
     private var needsRender = true
     private var viewportAnimation: (from: (CGFloat, CGPoint, CGFloat), to: (CGFloat, CGPoint, CGFloat), start: CFTimeInterval, duration: CFTimeInterval)?
@@ -179,14 +198,38 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
             engine?.cancelStroke()
             drawingTouch = nil
             onStrokeActive?(false)
+            if inputMode == .select, let engine, selectionGestureStart == nil, gestureStart == nil,
+               engine.selection != nil, engine.selectionContains(viewToCanvas(g.location(in: self))) {
+                // Two fingers on the selection pinch, rotate and move it instead of the canvas.
+                lassoPoints = []
+                dragStart = nil
+                onLassoChange?(nil)
+                if !engine.isFloating { engine.liftSelection() }
+                selectionGestureStart = (engine.floatingTransform, viewToCanvas(g.location(in: self)))
+                return
+            }
+            if selectionGestureStart != nil { return }
             if gestureStart == nil {
                 gestureStart = (viewScale, viewCenter, viewRotation, g.location(in: self))
             }
             userMovedViewport = true
         case .changed:
-            guard let start = gestureStart else { return }
             let pinch = gestureRecognizers?.compactMap { $0 as? UIPinchGestureRecognizer }.first
             let rot = gestureRecognizers?.compactMap { $0 as? UIRotationGestureRecognizer }.first
+            if let sel = selectionGestureStart, let engine {
+                let s = pinch?.state == .changed || pinch?.state == .began ? pinch!.scale : 1
+                let r = rot?.state == .changed || rot?.state == .began ? rot!.rotation : 0
+                let a = sel.anchor
+                let now = viewToCanvas(g.location(in: self))
+                let delta = CGAffineTransform(translationX: -a.x, y: -a.y)
+                    .concatenating(CGAffineTransform(rotationAngle: r))
+                    .concatenating(CGAffineTransform(scaleX: s, y: s))
+                    .concatenating(CGAffineTransform(translationX: now.x, y: now.y))
+                engine.floatingTransform = sel.transform.concatenating(delta)
+                onSelectionChange?()
+                return
+            }
+            guard let start = gestureStart else { return }
             let pinchScale = pinch?.state == .changed || pinch?.state == .began ? pinch!.scale : 1
             var rotationDelta = rot?.state == .changed || rot?.state == .began ? rot!.rotation : 0
             if abs(rotationDelta) < 0.12 { rotationDelta = 0 } // resist accidental rotation
@@ -201,6 +244,11 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
         case .ended, .cancelled, .failed:
             let active = gestureRecognizers?.contains { ($0 is UIPinchGestureRecognizer || $0 is UIRotationGestureRecognizer || ($0 as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2) && ($0.state == .changed || $0.state == .began) } ?? false
             guard !active else { return }
+            if selectionGestureStart != nil {
+                selectionGestureStart = nil
+                onSelectionChange?()
+                return
+            }
             gestureStart = nil
             if viewScale < fitScale * 0.62 {
                 onPinchOut?()
@@ -259,11 +307,29 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
             if drawingTouch?.type == .direct {
                 engine.cancelStroke()
                 drawingTouch = nil
+                dragStart = nil
+                lassoPoints = []
+                onLassoChange?(nil)
                 onStrokeActive?(false)
             }
             return
         }
         guard drawingTouch == nil, let touch = touches.first(where: canDraw) else { return }
+        if inputMode == .select {
+            drawingTouch = touch
+            let p = viewToCanvas(touch.preciseLocation(in: self))
+            if engine.selection != nil, engine.selectionContains(p) {
+                if !engine.isFloating { engine.liftSelection() }
+                dragStart = (p, engine.floatingTransform)
+            } else {
+                // The old selection goes once this turns out to be a new lasso or a tap,
+                // not the first finger of a pan.
+                lassoPoints = [p]
+                onLassoChange?(lassoPoints)
+            }
+            return
+        }
+        guard engine.acceptsInput else { return }
         drawingTouch = touch
         engine.beginStroke(sample(touch, event: event))
         onStrokeActive?(true)
@@ -272,6 +338,18 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let engine, let touch = drawingTouch, touches.contains(touch) else { return }
+        if inputMode == .select {
+            let p = viewToCanvas(touch.preciseLocation(in: self))
+            if let drag = dragStart {
+                engine.floatingTransform = drag.transform.concatenating(CGAffineTransform(translationX: p.x - drag.point.x, y: p.y - drag.point.y))
+                onSelectionChange?()
+            } else if !lassoPoints.isEmpty {
+                let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
+                lassoPoints += coalesced.map { viewToCanvas($0.preciseLocation(in: self)) }
+                onLassoChange?(lassoPoints)
+            }
+            return
+        }
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
         let predicted = event?.predictedTouches(for: touch) ?? []
         engine.continueStroke(coalesced.map { sample($0, event: event) }, predicted: predicted.map { sample($0, event: event) })
@@ -280,6 +358,20 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let engine, let touch = drawingTouch, touches.contains(touch) else { return }
+        if inputMode == .select {
+            drawingTouch = nil
+            if dragStart != nil {
+                dragStart = nil
+            } else if lassoPoints.count > 2 {
+                engine.select(polygon: lassoPoints)
+            } else {
+                engine.deselect()
+            }
+            lassoPoints = []
+            onLassoChange?(nil)
+            onSelectionChange?()
+            return
+        }
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
         engine.continueStroke(coalesced.map { sample($0, event: event) }, predicted: [])
         engine.endStroke()
@@ -290,6 +382,13 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = drawingTouch, touches.contains(touch) else { return }
+        if inputMode == .select {
+            drawingTouch = nil
+            dragStart = nil
+            lassoPoints = []
+            onLassoChange?(nil)
+            return
+        }
         engine?.cancelStroke()
         drawingTouch = nil
         onStrokeActive?(false)

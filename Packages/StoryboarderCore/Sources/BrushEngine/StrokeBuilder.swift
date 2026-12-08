@@ -40,7 +40,7 @@ nonisolated struct StrokeBuilder {
     let baseSize: Float
 
     private var filter = OneEuroFilter()
-    private var last: (position: SIMD2<Float>, pressure: Float, altitude: Float, azimuth: Float)?
+    private var last: Point?
     private var residual: Float = 0
     private(set) var length: Float = 0
     private(set) var bounds = BoundingBox()
@@ -51,57 +51,97 @@ nonisolated struct StrokeBuilder {
     }
 
     private var lastRaw: InputSample?
+    /// The previous smoothed sample: the control point of the curve being drawn.
+    private var control: Point?
 
+    private struct Point {
+        var position: SIMD2<Float>
+        var pressure: Float
+        var altitude: Float
+        var azimuth: Float
+
+        static func mix(_ a: Point, _ b: Point, _ t: Float) -> Point {
+            Point(position: a.position + (b.position - a.position) * t,
+                  pressure: a.pressure + (b.pressure - a.pressure) * t,
+                  altitude: a.altitude + (b.altitude - a.altitude) * t,
+                  azimuth: b.azimuth)
+        }
+
+        /// Quadratic Bézier from a through control c to b.
+        static func curve(_ a: Point, _ c: Point, _ b: Point, _ t: Float) -> Point {
+            mix(mix(a, c, t), mix(c, b, t), t)
+        }
+    }
+
+    /// Strokes pass through the midpoints between samples, with the samples as curve
+    /// controls: sparse input (fast flicks, the simulator) comes out round instead of polygonal.
     mutating func add(_ sample: InputSample) -> [Stamp] {
         lastRaw = sample
-        return advance(to: filter.filter(sample.location, time: sample.time), sample)
+        let p = Point(position: filter.filter(sample.location, time: sample.time), pressure: sample.pressure,
+                      altitude: sample.altitude, azimuth: sample.azimuth)
+        guard let start = last, let c = control else {
+            last = p
+            control = p
+            let s = stamp(at: p.position, pressure: p.pressure, altitude: p.altitude, azimuth: p.azimuth)
+            bounds.include(s)
+            return [s]
+        }
+        let end = Point.mix(c, p, 0.5)
+        let approx = simd_distance(start.position, c.position) + simd_distance(c.position, end.position)
+        let pieces = max(1, min(64, Int(approx / 3)))
+        var stamps: [Stamp] = []
+        for i in 1...pieces {
+            stamps += walk(to: Point.curve(start, c, end, Float(i) / Float(pieces)))
+        }
+        control = p
+        return stamps
     }
 
     /// Closes the smoothing lag so the stroke ends exactly where the pen lifted.
     mutating func finish() -> [Stamp] {
-        guard let raw = lastRaw, let last, simd_distance(last.position, raw.location) > 0.5 else { return [] }
-        return advance(to: raw.location, raw)
+        guard let raw = lastRaw, last != nil else { return [] }
+        var stamps: [Stamp] = []
+        if let c = control { stamps += walk(to: c) }
+        let end = Point(position: raw.location, pressure: raw.pressure, altitude: raw.altitude, azimuth: raw.azimuth)
+        if let last, simd_distance(last.position, end.position) > 0.5 { stamps += walk(to: end) }
+        control = nil
+        return stamps
     }
 
-    private mutating func advance(to position: SIMD2<Float>, _ sample: InputSample) -> [Stamp] {
-        let current = (position, sample.pressure, sample.altitude, sample.azimuth)
-        guard let previous = last else {
-            last = current
-            let s = stamp(at: position, pressure: sample.pressure, altitude: sample.altitude, azimuth: sample.azimuth)
-            bounds.include(s)
-            return [s]
-        }
+    /// Lays evenly spaced stamps along a straight piece from `last` to `to`.
+    private mutating func walk(to target: Point) -> [Stamp] {
+        guard let previous = last else { last = target; return [] }
         var stamps: [Stamp] = []
-        let delta = position - previous.position
+        let delta = target.position - previous.position
         let distance = simd_length(delta)
         length += distance
         func spacing(at t: Float) -> Float {
-            let pressure = previous.pressure + (sample.pressure - previous.pressure) * t
-            return max(0.6, size(pressure: pressure, altitude: sample.altitude) * Float(preset.spacing))
+            let pressure = previous.pressure + (target.pressure - previous.pressure) * t
+            return max(0.6, size(pressure: pressure, altitude: target.altitude) * Float(preset.spacing))
         }
         // `residual` = distance already travelled since the last stamp.
         var lastStampOffset = -residual
         var offset = lastStampOffset + spacing(at: 0)
         while offset <= distance, distance > 0 {
             let t = offset / distance
-            let p = previous.position + delta * t
-            let pr = previous.pressure + (sample.pressure - previous.pressure) * t
-            let alt = previous.altitude + (sample.altitude - previous.altitude) * t
-            let s = stamp(at: p, pressure: pr, altitude: alt, azimuth: sample.azimuth)
+            let q = Point.mix(previous, target, t)
+            let s = stamp(at: q.position, pressure: q.pressure, altitude: q.altitude, azimuth: q.azimuth)
             bounds.include(s)
             stamps.append(s)
             lastStampOffset = offset
             offset = lastStampOffset + spacing(at: t)
         }
         residual = distance - lastStampOffset
-        last = current
+        last = target
         return stamps
     }
 
     /// Stamps for predicted samples, without changing the builder's state.
     func predict(_ samples: [InputSample]) -> [Stamp] {
+        guard !samples.isEmpty else { return [] }
         var copy = self
-        return samples.flatMap { copy.add($0) }
+        // Run the prediction all the way to its last point, so the live line has no lag.
+        return samples.flatMap { copy.add($0) } + copy.finish()
     }
 
     private func tilt(_ altitude: Float) -> Float {

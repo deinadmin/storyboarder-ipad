@@ -36,7 +36,7 @@ struct WorkspaceTopBar: View {
             Spacer(minLength: 20)
 
             EditorActions()
-                .frame(minWidth: 220, alignment: .trailing)
+                .frame(minWidth: 320, alignment: .trailing)
         }
         .padding(.horizontal, 24)
         .padding(.top, 12)
@@ -94,6 +94,7 @@ struct ModeSwitcher: View {
 /// Undo/redo and canvas toggles.
 struct EditorActions: View {
     @Environment(ProjectSession.self) private var session
+    @State private var showLayers = false
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {
@@ -112,6 +113,19 @@ struct EditorActions: View {
                         withAnimation(Theme.snap) { session.onionSkin.toggle() }
                     }
                     .keyboardShortcut("o", modifiers: [])
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .transition(.scale.combined(with: .opacity))
+
+                    GuidesMenu()
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .transition(.scale.combined(with: .opacity))
+
+                    iconButton("square.3.layers.3d", "Layers", enabled: true, active: showLayers || !session.hiddenLayers.isEmpty) {
+                        showLayers.toggle()
+                    }
+                    .popover(isPresented: $showLayers, arrowEdge: .top) {
+                        LayersPanel().environment(session)
+                    }
                     .glassEffect(.regular.interactive(), in: .circle)
                     .transition(.scale.combined(with: .opacity))
 

@@ -15,9 +15,22 @@ struct StageView: View {
         GeometryReader { geo in
             let rect = fitRect(in: geo.size, insets: insets)
             ZStack(alignment: .topLeading) {
-                if session.engine != nil {
-                    CanvasHost(session: session, hover: hover, insets: insets)
-                        .opacity(session.canvasReady && !coverVisible ? 1 : 0.001)
+                if let engine = session.engine {
+                    let canvasSize = CGSize(width: engine.workingSize.width, height: engine.workingSize.height)
+                    let live = session.canvasReady && !coverVisible
+                    CanvasHost(session: session, hover: hover, insets: insets, selecting: session.selecting)
+                        .opacity(live ? 1 : 0.001)
+                    if live {
+                        if !session.guides.isEmpty {
+                            GuidesOverlay(hover: hover, guides: session.guides, canvasSize: canvasSize)
+                        }
+                        if session.showCaptions, let board = session.currentBoard {
+                            CaptionOverlay(hover: hover, text: board.dialogue, canvasSize: canvasSize)
+                        }
+                        if session.selecting {
+                            SelectionOverlay(hover: hover, selection: session.selection)
+                        }
+                    }
                     HoverRing(hover: hover)
                 } else {
                     ContentUnavailableView("Metal is unavailable", systemImage: "exclamationmark.triangle")
@@ -37,6 +50,11 @@ struct StageView: View {
                     .padding(.leading, 18)
                     .padding(.top, 92)
 
+                if session.selecting, let selection = session.selection, !session.isStroking {
+                    SelectionActionBar(hover: hover, selection: selection, bounds: geo.size)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+
                 if session.showInspector {
                     InspectorPanel()
                         .padding(.top, 84)
@@ -47,6 +65,8 @@ struct StageView: View {
                 }
             }
         }
+        .animation(Theme.snap, value: session.selection == nil)
+        .animation(.easeInOut(duration: 0.25), value: session.guides)
         .task {
             try? await Task.sleep(for: .milliseconds(420))
             withAnimation(.easeOut(duration: 0.18)) { coverVisible = false }

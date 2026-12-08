@@ -41,6 +41,14 @@ final class ProjectSession {
     var onionSkin = false { didSet { engine?.onionEnabled = onionSkin; refreshOnion() } }
     var hiddenLayers: Set<LayerKey> = [] { didSet { engine?.hiddenLayers = hiddenLayers } }
 
+    // Canvas aids
+    /// The lasso tool is active (pencil and finger select instead of drawing).
+    var selecting = false
+    /// Mirrors the engine's selection for the overlay and action bar.
+    var selection: SelectionState?
+    var guides: Set<Guide> = [] { didSet { UserDefaults.standard.set(guides.map(\.rawValue), forKey: "guides.v1") } }
+    var showCaptions = false
+
     // Undo
     let history = History()
     @ObservationIgnored var reorderSnapshot: History.BoardsSnapshot?
@@ -64,6 +72,7 @@ final class ProjectSession {
         engine = CanvasEngine(aspectRatio: file.aspectRatio)
         toolSettings = Self.loadTools()
         engine?.strokeCommitted = { [weak self] edit, length in self?.strokeCommitted(edit, length: length) }
+        guides = Set((UserDefaults.standard.stringArray(forKey: "guides.v1") ?? []).compactMap(Guide.init(rawValue:)))
         applyTool()
         currentBoardChanged()
     }
@@ -109,9 +118,13 @@ final class ProjectSession {
         let uid = board.uid
         if engine.show(uid: uid, referenceOpacity: board.referenceOpacity) {
             loadedUID = uid
+            engine.acceptsInput = true
+            refreshSelection()
             return
         }
+        refreshSelection()
         loadedUID = nil
+        engine.acceptsInput = false
         let store = store, size = engine.workingSize, layers = board.layers
         Task {
             let decoded = await Task.detached(priority: .userInitiated) { () -> [(LayerKey, PixelBuffer)] in
@@ -123,11 +136,12 @@ final class ProjectSession {
                 }
             }.value
             guard let canvas = engine.canvas(for: uid), canvas.presentLayers.isEmpty else {
-                if currentBoard?.uid == uid { loadedUID = uid }
+                if currentBoard?.uid == uid { loadedUID = uid; engine.acceptsInput = true }
                 return
             }
             for (key, pixels) in decoded { canvas.upload(key, pixels) }
             if currentBoard?.uid == uid {
+                engine.acceptsInput = true
                 withAnimation(.easeOut(duration: 0.2)) { loadedUID = uid }
                 engine.show(uid: uid, referenceOpacity: board.referenceOpacity)
             }
@@ -142,6 +156,7 @@ final class ProjectSession {
     }
 
     func selectTool(_ new: Tool) {
+        if selecting { setSelecting(false) }
         guard new != tool else { return }
         previousTool = tool
         tool = new

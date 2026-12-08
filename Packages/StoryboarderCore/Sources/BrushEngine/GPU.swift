@@ -25,6 +25,9 @@ final class GPU {
     let commitPaint: any MTLRenderPipelineState
     let commitErase: any MTLRenderPipelineState
     let flatten: any MTLRenderPipelineState
+    /// Selection lift (layer × selection mask) and transformed copies into a layer.
+    let lift: any MTLRenderPipelineState
+    let transformCopy: any MTLRenderPipelineState
 
     static let displayFormat: MTLPixelFormat = .bgra8Unorm
     static let layerFormat: MTLPixelFormat = .rgba8Unorm
@@ -68,6 +71,8 @@ final class GPU {
         commitPaint = try pipeline("fullscreenVertex", "commitFragment", format: Self.layerFormat, blend: over)
         commitErase = try pipeline("fullscreenVertex", "commitFragment", format: Self.layerFormat, blend: (.zero, .oneMinusSourceAlpha))
         flatten = try pipeline("fullscreenVertex", "copyFragment", format: Self.layerFormat, blend: over)
+        lift = try pipeline("fullscreenVertex", "maskedCopyFragment", format: Self.layerFormat, blend: nil)
+        transformCopy = try pipeline("canvasQuadVertex", "copyFragment", format: Self.layerFormat, blend: over)
 
         presets = BrushPreset.loadAll()
     }
@@ -168,6 +173,22 @@ final class GPU {
         d.usage = [.shaderRead]
         d.storageMode = .private
         return device.makeTexture(descriptor: d)
+    }
+
+    /// An 8-bit coverage texture (e.g. a rasterized lasso).
+    func makeCoverageTexture(_ bytes: Data, width: Int, height: Int) -> (any MTLTexture)? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: width, height: height, mipmapped: false)
+        d.usage = [.shaderRead]
+        d.storageMode = .private
+        guard let t = device.makeTexture(descriptor: d),
+              let buffer = bytes.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }),
+              let cb = queue.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: buffer, sourceOffset: 0, sourceBytesPerRow: width, sourceBytesPerImage: width * height,
+                  sourceSize: MTLSize(width: width, height: height, depth: 1),
+                  to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.endEncoding()
+        cb.commit()
+        return t
     }
 
     /// A 1×1 transparent texture for unbound layer slots.

@@ -20,6 +20,15 @@ public final class CanvasEngine {
         didSet { onionTextures = (texture(from: onionSkin.previous), texture(from: onionSkin.next)); requestDisplay() }
     }
     public var onionEnabled = false { didSet { requestDisplay() } }
+    /// False while the current board's pixels are still loading, so strokes can't land on a
+    /// half-loaded canvas.
+    public var acceptsInput = true {
+        didSet { if !acceptsInput { cancelStroke() } }
+    }
+
+    /// The lasso selection, in working canvas px (before any floating transform).
+    public internal(set) var selection: Selection?
+    var floating: FloatingSelection?
 
     /// Called whenever the view should redraw.
     public var displayRequest: (() -> Void)?
@@ -27,22 +36,22 @@ public final class CanvasEngine {
     public var strokeCommitted: ((PixelEdit, Double) -> Void)?
 
     public private(set) var current: BoardCanvas?
-    private var resident: [String: BoardCanvas] = [:]
+    var resident: [String: BoardCanvas] = [:]
     private var residentOrder: [String] = []
     private let maxResident = 6
 
-    private let gpu: GPU
+    let gpu: GPU
     private let mask: any MTLTexture
     var debugMask: any MTLTexture { mask }
     private let prediction: any MTLTexture
     private var stroke: StrokeBuilder?
-    private var strokeTool: Tool = .pencil
+    var strokeTool: Tool = .pencil
     private var strokeSettings: ToolSettings = Tool.pencil.defaults
     private var predictionBounds = BoundingBox()
     private var pendingStamps: [Stamp] = []
     private var pendingPrediction: [Stamp] = []
     private var onionTextures: (previous: (any MTLTexture)?, next: (any MTLTexture)?) = (nil, nil)
-    private var lastCommandBuffer: (any MTLCommandBuffer)?
+    var lastCommandBuffer: (any MTLCommandBuffer)?
 
     public init?(aspectRatio: Double) {
         guard let gpu = GPU.shared else { return nil }
@@ -67,6 +76,7 @@ public final class CanvasEngine {
     @discardableResult
     public func show(uid: String, referenceOpacity: Double) -> Bool {
         cancelStroke()
+        if current?.uid != uid { deselect() }
         let wasResident = resident[uid] != nil
         let canvas = resident[uid] ?? BoardCanvas(uid: uid, width: workingSize.width, height: workingSize.height, referenceOpacity: referenceOpacity)
         resident[uid] = canvas
@@ -113,7 +123,7 @@ public final class CanvasEngine {
     // MARK: Strokes
 
     public func beginStroke(_ sample: InputSample) {
-        guard current != nil, let preset = gpu.presets[tool.rawValue] else { return }
+        guard acceptsInput, current != nil, let preset = gpu.presets[tool.rawValue] else { return }
         if let target = tool.targetLayer, hiddenLayers.contains(target) { return }
         clearMasks(full: false)
         strokeTool = tool
@@ -215,23 +225,29 @@ public final class CanvasEngine {
     }
 
     private func commit(into layer: any MTLTexture, rect: (x: Int, y: Int, w: Int, h: Int), cb: any MTLCommandBuffer) {
+        applyMask(mask, style: strokeStyle, into: layer, rect: rect, cb: cb)
+    }
+
+    /// Paints (or, with `style.erase`, erases) `style.color` through a coverage mask.
+    func applyMask(_ coverage: any MTLTexture, style: StrokeStyle, into layer: any MTLTexture,
+                   rect: (x: Int, y: Int, w: Int, h: Int), cb: any MTLCommandBuffer) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = layer
         pass.colorAttachments[0].loadAction = .load
         pass.colorAttachments[0].storeAction = .store
         guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
-        enc.setRenderPipelineState(strokeTool == .eraser ? gpu.commitErase : gpu.commitPaint)
+        enc.setRenderPipelineState(style.erase > 0.5 ? gpu.commitErase : gpu.commitPaint)
         enc.setScissorRect(MTLScissorRect(x: rect.x, y: rect.y, width: rect.w, height: rect.h))
         var size = SIMD2<Float>(Float(layer.width), Float(layer.height))
         enc.setVertexBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-        var style = strokeStyle
+        var style = style
         enc.setFragmentBytes(&style, length: MemoryLayout<StrokeStyle>.stride, index: 0)
-        enc.setFragmentTexture(mask, index: 0)
+        enc.setFragmentTexture(coverage, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         enc.endEncoding()
     }
 
-    private func copy(from layer: any MTLTexture, at r: (x: Int, y: Int, w: Int, h: Int), to snapshot: any MTLTexture, cb: any MTLCommandBuffer) {
+    func copy(from layer: any MTLTexture, at r: (x: Int, y: Int, w: Int, h: Int), to snapshot: any MTLTexture, cb: any MTLCommandBuffer) {
         guard let blit = cb.makeBlitCommandEncoder() else { return }
         blit.copy(from: layer, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: r.x, y: r.y, z: 0),
                   sourceSize: MTLSize(width: r.w, height: r.h, depth: 1),
@@ -261,6 +277,7 @@ public final class CanvasEngine {
 
     /// Applies an edit's before (undo) or after (redo) pixels. The edit's board must be current.
     public func apply(_ edit: PixelEdit, undo: Bool) {
+        cancelFloating()
         guard let canvas = resident[edit.boardUID], let cb = gpu.queue.makeCommandBuffer() else { return }
         cancelStroke()
         for patch in edit.patches {
@@ -358,6 +375,18 @@ public final class CanvasEngine {
                 enc.setFragmentTexture(t, index: 0)
                 enc.setFragmentBytes(&opacity, length: MemoryLayout<Float>.stride, index: 0)
                 quad()
+            }
+            if let floating, let lifted = floating.textures[key] {
+                // The lifted pixels ride on top of their layer with the selection's transform.
+                var moved = uniforms
+                moved.canvasToClip = canvasToClip * Self.matrix(floating.transform)
+                var zero: Float = 0
+                enc.setRenderPipelineState(gpu.layer)
+                enc.setVertexBytes(&moved, length: MemoryLayout<CanvasUniforms>.stride, index: 0)
+                enc.setVertexBytes(&zero, length: MemoryLayout<Float>.stride, index: 1)
+                enc.setFragmentTexture(lifted, index: 0)
+                enc.setFragmentBytes(&opacity, length: MemoryLayout<Float>.stride, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
         }
     }
