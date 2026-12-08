@@ -5,6 +5,7 @@ import StoryboardKit
 /// carries the board in from the overview and hides the moment a board's pixels are loading.
 struct StageView: View {
     @Environment(ProjectSession.self) private var session
+    @Environment(ScriptSession.self) private var script: ScriptSession?
     var namespace: Namespace.ID
     @State private var hover = HoverState()
     @State private var coverVisible = true
@@ -49,10 +50,21 @@ struct StageView: View {
                 ToolRail()
                     .padding(.leading, 18)
                     .padding(.top, 92)
+                    .padding(.bottom, 128)
+                    .frame(maxHeight: .infinity, alignment: .top)
 
                 if session.selecting, let selection = session.selection, !session.isStroking {
                     SelectionActionBar(hover: hover, selection: selection, bounds: geo.size)
                         .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+
+                if showScript {
+                    ScriptPanel()
+                        .padding(.top, 84)
+                        .padding(.bottom, 128)
+                        .padding(.trailing, 18)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
 
                 if session.showInspector {
@@ -76,8 +88,11 @@ struct StageView: View {
     private var insets: EdgeInsets {
         var i = Self.insets
         if session.showInspector { i.trailing = 366 }
+        if showScript { i.trailing = 386 }
         return i
     }
+
+    private var showScript: Bool { script?.showPanel == true && !session.showInspector }
 
     private func fitRect(in size: CGSize, insets: EdgeInsets) -> CGRect {
         let avail = CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing))

@@ -21,7 +21,7 @@ struct LibraryView: View {
                     if library.entries.isEmpty && !library.isLoading {
                         emptyState
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 32)], spacing: 40) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 32, alignment: .top)], spacing: 40) {
                             ForEach(library.entries) { entry in
                                 ProjectCard(entry: entry, namespace: namespace, onTint: { focusTint = $0 })
                                     .onTapGesture { open(entry) }
@@ -64,38 +64,35 @@ struct LibraryView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .lastTextBaseline) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    TallyLight()
-                    Text("Storyboarder")
-                        .font(Theme.title(54))
-                        .foregroundStyle(.white)
-                }
-                Text(library.entries.count == 1 ? "1 PROJECT" : "\(library.entries.count) PROJECTS")
-                    .font(Theme.mono(12, weight: .semibold))
-                    .tracking(2)
-                    .foregroundStyle(.white.opacity(0.45))
-                    .contentTransition(.numericText())
-            }
-            Spacer()
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
-                    Button { showImporter = true } label: {
-                        Label("Open", systemImage: "folder")
-                            .padding(.horizontal, 6)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center) {
+                Text("Storyboarder")
+                    .font(Theme.title(54))
+                    .foregroundStyle(.white)
+                Spacer()
+                GlassEffectContainer(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Button { showImporter = true } label: {
+                            Label("Open", systemImage: "folder")
+                                .padding(.horizontal, 6)
+                        }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut("o")
+                        Button { showNew = true } label: {
+                            Label("New Project", systemImage: "plus")
+                                .padding(.horizontal, 6)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .keyboardShortcut("n")
                     }
-                    .buttonStyle(.glass)
-                    .keyboardShortcut("o")
-                    Button { showNew = true } label: {
-                        Label("New Project", systemImage: "plus")
-                            .padding(.horizontal, 6)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut("n")
+                    .controlSize(.large)
                 }
-                .controlSize(.large)
             }
+            Text(library.entries.count == 1 ? "1 PROJECT" : "\(library.entries.count) PROJECTS")
+                .font(Theme.mono(12, weight: .semibold))
+                .tracking(2)
+                .foregroundStyle(.white.opacity(0.45))
+                .contentTransition(.numericText())
         }
     }
 
@@ -124,20 +121,6 @@ struct LibraryView: View {
     }
 }
 
-/// The little record light next to the title. It glows softly, like a camera waiting to roll.
-struct TallyLight: View {
-    var body: some View {
-        Circle()
-            .fill(Theme.tally)
-            .frame(width: 12, height: 12)
-            .shadow(color: Theme.tally.opacity(0.9), radius: 8)
-            .phaseAnimator([0.55, 1.0]) { view, phase in
-                view.opacity(phase)
-            } animation: { _ in .easeInOut(duration: 1.6) }
-            .accessibilityHidden(true)
-    }
-}
-
 /// A project, presented as a lit film frame. Tilts toward the pointer.
 struct ProjectCard: View {
     let entry: ProjectLibrary.Entry
@@ -152,6 +135,9 @@ struct ProjectCard: View {
             FilmFrame {
                 ZStack {
                     Color.black
+                    if poster == nil, let script = entry.script {
+                        ScriptTitlePage(title: entry.name, scenes: script.sceneCount)
+                    }
                     if let poster {
                         Image(decorative: poster, scale: 1)
                             .resizable()
@@ -180,6 +166,10 @@ struct ProjectCard: View {
             }
 
             VStack(alignment: .leading, spacing: 5) {
+                if let script = entry.script, !script.sceneColors.isEmpty {
+                    SceneRibbon(colors: script.sceneColors)
+                        .padding(.bottom, 4)
+                }
                 HStack(spacing: 8) {
                     Text(entry.name)
                         .font(Theme.title(22))
@@ -220,6 +210,11 @@ struct ProjectCard: View {
     }
 
     private var subtitle: String {
+        if let script = entry.script {
+            let scenes = script.sceneCount == 1 ? "1 SCENE" : "\(script.sceneCount) SCENES"
+            let boards = entry.boardCount == 1 ? "1 BOARD" : "\(entry.boardCount) BOARDS"
+            return "SCRIPT · \(scenes) · \(boards) · ~\(Timing.format(ms: entry.duration))"
+        }
         let boards = entry.boardCount == 1 ? "1 BOARD" : "\(entry.boardCount) BOARDS"
         let shots = entry.shotCount == 1 ? "1 SHOT" : "\(entry.shotCount) SHOTS"
         return "\(boards) · \(shots) · \(Timing.format(ms: entry.duration)) · \(ratioLabel(entry.aspectRatio))"
@@ -250,5 +245,41 @@ struct FilmFrame<Content: View>: View {
         .padding(.vertical, 2)
         .background(Color(white: 0.06), in: .rect(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.08)))
+    }
+}
+
+/// A screenplay project that has no drawings yet: its title page.
+private struct ScriptTitlePage: View {
+    var title: String
+    var scenes: Int
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.97)
+            VStack(spacing: 10) {
+                Text(title.uppercased())
+                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .multilineTextAlignment(.center)
+                Text("\(scenes) SCENES")
+                    .font(.system(size: 10, design: .monospaced))
+                    .opacity(0.5)
+            }
+            .foregroundStyle(.black.opacity(0.8))
+            .padding(24)
+        }
+    }
+}
+
+/// One thin bar per scene in its location color: the shape of the script at a glance.
+struct SceneRibbon: View {
+    var colors: [Int]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(colors.prefix(80).enumerated()), id: \.offset) { _, c in
+                Capsule().fill(SceneColor.color(c)).frame(height: 5)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

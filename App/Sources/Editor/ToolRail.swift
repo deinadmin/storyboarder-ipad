@@ -38,6 +38,26 @@ struct ToolRail: View {
     @Namespace private var pill
 
     var body: some View {
+        // Short screens: fold the palette into one swatch first, scroll only as a last resort.
+        ViewThatFits(in: .vertical) {
+            rail(compact: false)
+            rail(compact: true)
+            ScrollView(.vertical) { rail(compact: true).padding(.vertical, 4) }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
+                                             .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+        }
+        .opacity(session.isStroking ? 0.12 : 1)
+        .scaleEffect(session.isStroking ? 0.97 : 1, anchor: .leading)
+        .animation(session.isStroking ? .easeOut(duration: 0.2) : .easeOut(duration: 0.45).delay(0.35), value: session.isStroking)
+        .animation(Theme.snap, value: session.tool)
+        .sensoryFeedback(.selection, trigger: session.tool)
+        .background { shortcuts }
+    }
+
+    private func rail(compact: Bool) -> some View {
         GlassEffectContainer(spacing: 12) {
             VStack(spacing: 12) {
                 VStack(spacing: 2) {
@@ -69,19 +89,14 @@ struct ToolRail: View {
                 .glassEffect(.regular, in: .rect(cornerRadius: 28))
 
                 if session.tool != .eraser {
-                    PaletteColumn()
+                    Group { if compact { CompactPalette() } else { PaletteColumn() } }
                         .padding(8)
                         .glassEffect(.regular, in: .rect(cornerRadius: 28))
                         .transition(.blurReplace)
                 }
             }
         }
-        .opacity(session.isStroking ? 0.12 : 1)
-        .scaleEffect(session.isStroking ? 0.97 : 1, anchor: .leading)
-        .animation(session.isStroking ? .easeOut(duration: 0.2) : .easeOut(duration: 0.45).delay(0.35), value: session.isStroking)
-        .animation(Theme.snap, value: session.tool)
-        .sensoryFeedback(.selection, trigger: session.tool)
-        .background { shortcuts }
+
     }
 
     // Size uses a log scale so small pencils and big tones are both easy to dial in.
@@ -295,6 +310,30 @@ private struct PaletteColumn: View {
             ), supportsOpacity: false)
             .labelsHidden()
             .frame(width: 28, height: 28)
+        }
+    }
+}
+
+/// The palette folded into the current color: tap to pick one of the three swatches or a custom color.
+private struct CompactPalette: View {
+    @Environment(ProjectSession.self) private var session
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            Circle()
+                .fill(Color(session.settings.color))
+                .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                .overlay(Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.5))
+                .frame(width: 30, height: 30)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Color palette")
+        .popover(isPresented: $open, arrowEdge: .leading) {
+            PaletteColumn()
+                .padding(12)
+                .environment(session)
+                .presentationCompactAdaptation(.popover)
         }
     }
 }

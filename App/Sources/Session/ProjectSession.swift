@@ -38,6 +38,8 @@ final class ProjectSession {
     var previousTool: Tool = .pencil
     var isStroking = false
     var showInspector = false
+    /// A text field has focus: single-key shortcuts (space, N, arrows) must leave keys alone.
+    var editingText = false
     var onionSkin = false { didSet { engine?.onionEnabled = onionSkin; refreshOnion() } }
     var hiddenLayers: Set<LayerKey> = [] { didSet { engine?.hiddenLayers = hiddenLayers } }
 

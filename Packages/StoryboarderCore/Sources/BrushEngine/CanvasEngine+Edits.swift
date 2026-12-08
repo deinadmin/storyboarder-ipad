@@ -331,3 +331,16 @@ extension CanvasEngine {
         requestDisplay()
     }
 }
+
+extension CanvasEngine {
+    /// Replaces a layer of the current board with `pixels` (working size), as one undoable edit.
+    @discardableResult
+    public func replace(_ key: LayerKey, with pixels: PixelBuffer) -> Bool {
+        guard pixels.width == workingSize.width, pixels.height == workingSize.height else { return false }
+        deselect()
+        let gpu = gpu
+        return performEdit(layers: [key], rect: fullRect) { _, layer, cb in
+            gpu.upload(pixels.bytes, width: pixels.width, height: pixels.height, into: layer, commandBuffer: cb)
+        }
+    }
+}

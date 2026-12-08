@@ -36,3 +36,21 @@ extension View {
         foregroundStyle(dim > 0.5 ? Color.white : Theme.ink)
     }
 }
+
+/// Scene colors by location, stepping round the hue wheel like desktop's `assignColors`
+/// (a 59° step from green), softened for the paper and dark rooms.
+enum SceneColor {
+    static func hue(_ locationIndex: Int) -> Double {
+        (120 + 36 + 59 * Double(locationIndex + 1)).truncatingRemainder(dividingBy: 360) / 360
+    }
+
+    static func color(_ locationIndex: Int) -> Color {
+        Color(hue: hue(locationIndex), saturation: 0.46, brightness: 0.78)
+    }
+
+    static func gradient(_ locationIndex: Int) -> LinearGradient {
+        LinearGradient(colors: [Color(hue: hue(locationIndex), saturation: 0.40, brightness: 0.86),
+                                Color(hue: hue(locationIndex) + 0.03, saturation: 0.58, brightness: 0.64)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}

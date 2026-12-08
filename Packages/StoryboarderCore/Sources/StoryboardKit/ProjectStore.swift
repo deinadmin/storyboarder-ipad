@@ -148,6 +148,11 @@ public actor ProjectStore {
         try? FileManager.default.removeItem(at: imageURL(filename))
     }
 
+    public func writeImage(_ data: Data, as filename: String) throws {
+        try FileManager.default.createDirectory(at: imagesURL, withIntermediateDirectories: true)
+        try data.write(to: imageURL(filename), options: .atomic)
+    }
+
     public func copyIntoImages(from source: URL, as filename: String) throws {
         let dest = imageURL(filename)
         try FileManager.default.createDirectory(at: imagesURL, withIntermediateDirectories: true)

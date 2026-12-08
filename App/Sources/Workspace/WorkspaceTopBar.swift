@@ -4,6 +4,7 @@ import StoryboardKit
 /// Floating glass chrome: back, title + position, and the Draw / Boards / Play switch.
 struct WorkspaceTopBar: View {
     @Environment(ProjectSession.self) private var session
+    @Environment(ScriptSession.self) private var script: ScriptSession?
     @Environment(\.dismiss) private var dismiss
     var dim: Double
 
@@ -19,7 +20,7 @@ struct WorkspaceTopBar: View {
             .accessibilityLabel("Projects")
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.name)
+                Text(script?.script.title ?? session.name)
                     .font(Theme.title(19))
                     .lineLimit(1)
                 Text(positionLine)
@@ -44,7 +45,8 @@ struct WorkspaceTopBar: View {
 
     private var positionLine: String {
         guard let b = session.currentBoard else { return "" }
-        return "BOARD \(b.number)/\(session.boards.count) · SHOT \(b.shot) · \(Timing.format(ms: b.time))"
+        let scene = script.map { "SCENE \($0.sceneIndex + 1) · " } ?? ""
+        return "\(scene)BOARD \(b.number)/\(session.boards.count) · SHOT \(b.shot) · \(Timing.format(ms: b.time))"
     }
 }
 
@@ -94,6 +96,7 @@ struct ModeSwitcher: View {
 /// Undo/redo and canvas toggles.
 struct EditorActions: View {
     @Environment(ProjectSession.self) private var session
+    @Environment(ScriptSession.self) private var script: ScriptSession?
     @State private var showLayers = false
 
     var body: some View {
@@ -120,6 +123,10 @@ struct EditorActions: View {
                         .glassEffect(.regular.interactive(), in: .circle)
                         .transition(.scale.combined(with: .opacity))
 
+                    ImportMenu()
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .transition(.scale.combined(with: .opacity))
+
                     iconButton("square.3.layers.3d", "Layers", enabled: true, active: showLayers || !session.hiddenLayers.isEmpty) {
                         showLayers.toggle()
                     }
@@ -129,8 +136,23 @@ struct EditorActions: View {
                     .glassEffect(.regular.interactive(), in: .circle)
                     .transition(.scale.combined(with: .opacity))
 
+                    if let script {
+                        iconButton("text.page", "Script", enabled: true, active: script.showPanel && !session.showInspector) {
+                            withAnimation(Theme.morph) {
+                                script.showPanel = !(script.showPanel && !session.showInspector)
+                                if script.showPanel { session.showInspector = false }
+                            }
+                        }
+                        .keyboardShortcut("s", modifiers: [.command, .shift])
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .transition(.scale.combined(with: .opacity))
+                    }
+
                     iconButton("sidebar.right", "Inspector", enabled: true, active: session.showInspector) {
-                        withAnimation(Theme.morph) { session.showInspector.toggle() }
+                        withAnimation(Theme.morph) {
+                            session.showInspector.toggle()
+                            if session.showInspector { script?.showPanel = false }
+                        }
                     }
                     .keyboardShortcut("i", modifiers: .command)
                     .glassEffect(.regular.interactive(), in: .circle)

@@ -28,6 +28,9 @@ struct InspectorPanel: View {
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: focus) { _, f in session.editingText = f != nil }
+            .onChange(of: session.isStroking) { _, s in if s { focus = nil } }
+            .onDisappear { session.editingText = false }
             .frame(width: 330)
             .glassEffect(.regular, in: .rect(cornerRadius: 30))
             .confirmationDialog("Delete board \(board.shot)?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -53,7 +56,7 @@ struct InspectorPanel: View {
             Button {
                 session.toggleNewShot()
             } label: {
-                Label("New Shot", systemImage: board.newShot ? "scissors.circle.fill" : "scissors")
+                Label("New Shot", systemImage: "scissors")
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

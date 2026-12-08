@@ -56,13 +56,7 @@ struct NewProjectSheet: View {
                 .submitLabel(.done)
                 .onSubmit(create)
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                ForEach(Geometry.presetAspectRatios, id: \.value) { preset in
-                    AspectChip(name: preset.name, ratio: preset.value, selected: abs(preset.value - ratio) < 0.001) {
-                        withAnimation(Theme.morph) { ratio = preset.value }
-                    }
-                }
-            }
+            AspectPicker(ratio: $ratio)
 
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)
@@ -73,7 +67,7 @@ struct NewProjectSheet: View {
         .presentationBackground(Theme.paper)
         .foregroundStyle(Theme.ink)
         .sensoryFeedback(.selection, trigger: ratio)
-        .onAppear { nameFocused = true }
+
     }
 
     private func create() {
@@ -86,10 +80,28 @@ struct NewProjectSheet: View {
     }
 }
 
+/// The frame presets as chips with little frame shapes.
+struct AspectPicker: View {
+    @Binding var ratio: Double
+    var onDark = false
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+            ForEach(Geometry.presetAspectRatios, id: \.value) { preset in
+                AspectChip(name: preset.name, ratio: preset.value, selected: abs(preset.value - ratio) < 0.001, onDark: onDark) {
+                    withAnimation(Theme.morph) { ratio = preset.value }
+                }
+            }
+        }
+        .sensoryFeedback(.selection, trigger: ratio)
+    }
+}
+
 private struct AspectChip: View {
     var name: String
     var ratio: Double
     var selected: Bool
+    var onDark: Bool
     var action: () -> Void
 
     var body: some View {
@@ -104,10 +116,10 @@ private struct AspectChip: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .foregroundStyle(selected ? Color.white : Theme.ink)
+            .foregroundStyle(onDark ? (selected ? Theme.ink : .white) : (selected ? Color.white : Theme.ink))
             .background {
                 RoundedRectangle(cornerRadius: 14)
-                    .fill(selected ? Theme.ink : Color.black.opacity(0.05))
+                    .fill(onDark ? (selected ? Color.white : Color.white.opacity(0.08)) : (selected ? Theme.ink : Color.black.opacity(0.05)))
             }
         }
         .buttonStyle(.plain)

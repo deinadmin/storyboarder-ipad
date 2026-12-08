@@ -215,3 +215,70 @@ private func tempCopy(_ name: String) throws -> URL {
         #expect(max(img!.width, img!.height) <= 400)
     }
 }
+
+@Suite struct FountainTests {
+    @Test func splitsScenesLikeDesktop() throws {
+        let text = try String(contentsOf: fixture("multi-scene/multi-scene.fountain"), encoding: .utf8)
+        let script = Script.parse(text)
+        #expect(script.title == "Multi-Scene Project")
+        #expect(script.scenes.map(\.sceneID) == ["1-ZX3ZM", "2-FA5K7", "3-T5KRK"])
+        #expect(script.scenes.map(\.slugline) == ["EXT. A PLACE - DAY", "INT. A PLACE - DAY", "EXT. HOUSE - DAY"])
+        #expect(script.locations == ["EXT. A PLACE", "INT. A PLACE", "EXT. HOUSE"])
+        let first = script.scenes[0]
+        let hello = try #require(first.lines.first { $0.kind == .dialogue })
+        #expect(hello.text == "Hello!")
+        #expect(hello.character == "PERSON A")
+        #expect(hello.duration == 1300)
+        #expect(first.lines.contains { $0.kind == .transition && $0.text == "SMASH CUT TO:" })
+        #expect(script.characters.first?.name == "PERSON A")
+    }
+
+    @Test func folderNamesMatchDesktop() throws {
+        let text = try String(contentsOf: fixture("multi-scene/multi-scene.fountain"), encoding: .utf8)
+        let script = Script.parse(text)
+        #expect(script.scenes.map(\.folderName) == [
+            "Scene-1-EXT-A-PLACE-DAY-1-ZX3ZM", "Scene-2-INT-A-PLACE-DAY-2-FA5K7", "Scene-3-EXT-HOUSE-DAY-3-T5KRK",
+        ])
+        let project = ScriptProject(scriptURL: fixture("multi-scene/multi-scene.fountain"))
+        #expect(project.readSettings()?.aspectRatio == 1.7777777777777777)
+        for scene in script.scenes {
+            #expect(project.existingFolder(for: scene)?.lastPathComponent == scene.folderName)
+        }
+    }
+
+    @Test func insertsMissingSceneIDs() {
+        var n = 0
+        let src = "INT. KITCHEN - NIGHT\n\nShe waits.\n\nEXT. ROOF - DAY #7-AAAAA#\n\n.FLASHBACK\r\n\nIt rains."
+        let (out, added) = Fountain.insertSceneIDs(src) { n += 1; return "ID\(n)" }
+        #expect(added)
+        #expect(out == "INT. KITCHEN - NIGHT #1-ID1#\n\nShe waits.\n\nEXT. ROOF - DAY #7-AAAAA#\n\n.FLASHBACK #3-ID2#\r\n\nIt rains.")
+        #expect(Fountain.insertSceneIDs(out).added == false)
+    }
+
+    @Test func parsesDialogueBlocksAndMarkup() {
+        let src = """
+        Title: **Night** Shift
+
+        INT. DINER - NIGHT #1-X#
+
+        = The waitress closes up.
+
+        MARA
+        (quietly)
+        We're *closed*.
+
+        JO ^
+        Not for me.
+
+        CUT TO: [[fix this]]
+        """
+        let script = Script.parse(src)
+        #expect(script.title == "Night Shift")
+        let s = script.scenes[0]
+        #expect(s.synopsis == "The waitress closes up.")
+        #expect(s.lines.map(\.kind) == [.heading, .parenthetical, .dialogue, .dialogue, .transition])
+        #expect(s.lines[2].text == "We're closed.")
+        #expect(s.lines[3].character == "JO")
+        #expect(s.lines[4].text == "CUT TO:")
+    }
+}
