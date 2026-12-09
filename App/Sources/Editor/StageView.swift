@@ -22,6 +22,7 @@ struct StageView: View {
                     let live = session.canvasReady && !flying && active
                     CanvasHost(session: session, hover: hover, insets: insets, selecting: session.selecting)
                         .opacity(live ? 1 : 0.001)
+                        .animation(nil, value: live)   // hand over to the flying picture instantly
                         .allowsHitTesting(live)
                     if live {
                         if !session.guides.isEmpty {

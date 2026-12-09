@@ -119,6 +119,7 @@ private struct OverviewCard: View {
             BoardImage(board: board, maxPixel: 640)
                 .clipShape(.rect(cornerRadius: 4))
                 .opacity(hidePicture ? 0 : 1)
+                .animation(nil, value: hidePicture)
                 .background(
                     GeometryReader { g in
                         Color.clear.preference(key: CardFramesKey.self,
@@ -181,6 +182,7 @@ struct ScreeningView: View {
                         .shadow(color: .white.opacity(0.18), radius: 60)
                         .position(x: rect.midX, y: rect.midY)
                         .opacity(flying ? 0 : 1)
+                        .animation(nil, value: flying)
                     Text(board.dialogue)
                         .font(.system(size: 22, weight: .medium, design: .serif))
                         .foregroundStyle(.white)

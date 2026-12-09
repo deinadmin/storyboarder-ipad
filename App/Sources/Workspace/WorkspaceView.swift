@@ -116,7 +116,9 @@ struct WorkspaceView: View {
     @State private var shown: WorkspaceMode = .draw
     @State private var mounted: Set<WorkspaceMode> = [.draw]
     @State private var flight: FlyingBoard?
-    @State private var flightBoard: String?
+    /// The mode being flown to, from the moment it starts mounting: its own picture stays
+    /// hidden until the flying one lands, so it never shows at full size first.
+    @State private var arriving: WorkspaceMode?
     @State private var focus: CGRect = .zero
     @State private var size: CGSize = .zero
     @State private var flightTask: Task<Void, Never>?
@@ -124,20 +126,20 @@ struct WorkspaceView: View {
     @State private var flightID = 0
 
     private var dim: Double { lit ? shown.roomLevel : RoomLevel.library }
-    private var flying: Bool { flight != nil }
+    private func hidden(_ mode: WorkspaceMode) -> Bool { flight != nil || arriving == mode }
 
     var body: some View {
         ZStack {
             RoomBackground(dim: dim, tint: session.ambientTint)
 
             if mounted.contains(.draw) {
-                StageView(active: shown == .draw, flying: flying)
+                StageView(active: shown == .draw, flying: hidden(.draw))
             }
             if mounted.contains(.overview) {
-                OverviewGrid(active: shown == .overview, flying: flying, focus: focus, frames: cardFrames)
+                OverviewGrid(active: shown == .overview, flying: hidden(.overview), focus: focus, frames: cardFrames)
             }
             if mounted.contains(.screening) {
-                ScreeningView(active: shown == .screening, flying: flying)
+                ScreeningView(active: shown == .screening, flying: hidden(.screening))
             }
 
             if let flight, let board = session.currentBoard {
@@ -241,7 +243,7 @@ extension WorkspaceView {
     func fly(to new: WorkspaceMode) {
         flightTask?.cancel()
         flightID += 1
-        if flight != nil { flight = nil; mounted = [shown] }   // interrupted: settle where it was heading
+        if flight != nil || arriving != nil { flight = nil; arriving = nil; mounted = [shown] }   // interrupted: settle where it was heading
         guard new != shown else { return }
         let old = shown
         guard let board = session.currentBoard, size != .zero else {
@@ -259,7 +261,7 @@ extension WorkspaceView {
             // Boards gather their cards where the other mode's board sits.
             if new == .overview { focus = rect(for: old, board: board) }
             else if old == .overview { focus = rect(for: new, board: board) }
-            instant { mounted.insert(new) }
+            instant { arriving = new; mounted.insert(new) }
             // Let the destination lay out: its cards report their frames, its chrome rests offstage.
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
@@ -273,7 +275,7 @@ extension WorkspaceView {
                 shown = new
             } completion: {
                 guard flightID == id else { return }
-                instant { flight = nil; mounted = [new] }
+                instant { flight = nil; arriving = nil; mounted = [new] }
             }
         }
     }
