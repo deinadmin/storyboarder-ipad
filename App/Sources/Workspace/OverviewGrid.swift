@@ -4,7 +4,13 @@ import StoryboardKit
 /// All boards on a dim stage, grouped into shots under sticky glass headers.
 struct OverviewGrid: View {
     @Environment(ProjectSession.self) private var session
-    var namespace: Namespace.ID
+    /// Boards is the mode on screen; when it isn't, the cards gather under the flying board.
+    var active: Bool
+    /// The current board is in flight, so its card waits empty for it to land.
+    var flying: Bool
+    /// Where the cards gather (the other mode's board rect).
+    var focus: CGRect
+    var frames: CardFrames
 
     struct ShotGroup: Identifiable {
         var id: Int { shot }
@@ -25,6 +31,16 @@ struct OverviewGrid: View {
     private var hasShots: Bool { session.boards.contains { $0.newShot } }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            grid
+                .onAppear {
+                    if let uid = session.currentBoard?.uid { proxy.scrollTo(uid, anchor: .center) }
+                }
+        }
+        .onPreferenceChange(CardFramesKey.self) { frames.value = $0 }
+    }
+
+    private var grid: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 26, alignment: .top)],
                       spacing: 30, pinnedViews: hasShots ? [.sectionHeaders] : []) {
@@ -33,7 +49,7 @@ struct OverviewGrid: View {
                         Section {
                             ForEach(group.indices, id: \.self) { card($0) }
                         } header: {
-                            ShotHeader(group: group)
+                            ShotHeader(group: group).opacity(active ? 1 : 0)
                         }
                     }
                 } else {
@@ -45,14 +61,24 @@ struct OverviewGrid: View {
             .padding(.bottom, 60)
         }
         .scrollIndicators(.hidden)
+        .allowsHitTesting(active)
     }
 
     private func card(_ index: Int) -> some View {
         let board = session.boards[index]
-        return OverviewCard(board: board, isCurrent: index == session.currentIndex, namespace: namespace)
+        let isCurrent = index == session.currentIndex
+        let focus = focus, active = active
+        return OverviewCard(board: board, isCurrent: isCurrent, active: active, hidePicture: isCurrent && flying)
             .onTapGesture {
                 session.select(index)
                 session.mode = .draw
+            }
+            // Gathered: every card stacks under the flying board, then fans out to the grid.
+            .visualEffect { content, proxy in
+                let f = proxy.frame(in: .named(BoardLayout.coordinateSpace))
+                return content
+                    .scaleEffect(active ? 1 : focus.width / max(f.width, 1), anchor: .top)
+                    .offset(x: active ? 0 : focus.midX - f.midX, y: active ? 0 : focus.minY - f.minY)
             }
             .id(board.uid)
     }
@@ -84,19 +110,26 @@ private struct ShotHeader: View {
 private struct OverviewCard: View {
     let board: Board
     var isCurrent: Bool
-    var namespace: Namespace.ID
+    var active: Bool
+    var hidePicture: Bool
     @Environment(ProjectSession.self) private var session
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             BoardImage(board: board, maxPixel: 640)
                 .clipShape(.rect(cornerRadius: 4))
-                .matchedGeometryEffect(id: board.uid, in: namespace)
+                .opacity(hidePicture ? 0 : 1)
+                .background(
+                    GeometryReader { g in
+                        Color.clear.preference(key: CardFramesKey.self,
+                                               value: [board.uid: g.frame(in: .named(BoardLayout.coordinateSpace))])
+                    }
+                )
                 .overlay {
                     RoundedRectangle(cornerRadius: 6)
                         .strokeBorder(Theme.tally, lineWidth: 2.5)
                         .padding(-4)
-                        .opacity(isCurrent ? 1 : 0)
+                        .opacity(isCurrent && active && !hidePicture ? 1 : 0)
                 }
                 .shadow(color: .white.opacity(isCurrent ? 0.22 : 0.08), radius: isCurrent ? 34 : 20)
 
@@ -112,12 +145,16 @@ private struct OverviewCard: View {
                 }
             }
             .foregroundStyle(.primary)
+            .opacity(active ? 1 : 0)
+            .animation(.easeOut(duration: 0.12), value: active)
 
             if !board.dialogue.isEmpty || !board.action.isEmpty {
                 Text(board.dialogue.isEmpty ? board.action : board.dialogue)
                     .font(.system(size: 13, design: .serif).italic())
                     .foregroundStyle(Color.primary.opacity(0.7))
                     .lineLimit(2)
+                    .opacity(active ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: active)
             }
         }
         .contentShape(.rect)
@@ -130,25 +167,29 @@ private struct OverviewCard: View {
 /// Play mode — a darkened screening room. (Timed playback with audio arrives in M7.)
 struct ScreeningView: View {
     @Environment(ProjectSession.self) private var session
-    var namespace: Namespace.ID
+    var active: Bool
+    var flying: Bool
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.6).ignoresSafeArea()
-            if let board = session.currentBoard {
-                VStack(spacing: 28) {
+        GeometryReader { geo in
+            let rect = BoardLayout.screening(in: geo.size, aspect: session.aspectRatio)
+            ZStack {
+                Color.black.opacity(active ? 0.6 : 0).ignoresSafeArea()
+                if let board = session.currentBoard {
                     BoardImage(board: board, maxPixel: 2048)
-                        .matchedGeometryEffect(id: board.uid, in: namespace)
+                        .frame(width: rect.width, height: rect.height)
                         .shadow(color: .white.opacity(0.18), radius: 60)
-                        .padding(.horizontal, 60)
+                        .position(x: rect.midX, y: rect.midY)
+                        .opacity(flying ? 0 : 1)
                     Text(board.dialogue)
                         .font(.system(size: 22, weight: .medium, design: .serif))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                        .frame(minHeight: 60)
+                        .frame(width: rect.width)
+                        .position(x: rect.midX, y: rect.maxY + 64)
+                        .opacity(active ? 1 : 0)
                         .contentTransition(.opacity)
                 }
-                .padding(.vertical, 50)
             }
         }
         .contentShape(.rect)

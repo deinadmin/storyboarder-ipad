@@ -61,6 +61,7 @@ final class ProjectSession {
     @ObservationIgnored private var metadataDirty = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var liveFlatTask: Task<Void, Never>?
+    @ObservationIgnored private var liveFlatPendingUID: String?
 
     var name: String { store.name }
     var aspectRatio: Double { file.aspectRatio }
@@ -255,15 +256,40 @@ final class ProjectSession {
     /// Re-renders a board's preview from the GPU shortly after edits.
     private func scheduleLiveFlat(_ uid: String) {
         liveFlatTask?.cancel()
+        liveFlatPendingUID = uid
         liveFlatTask = Task {
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, let engine, let pixels = engine.flatten(uid: uid) else { return }
-            let image = await Task.detached { pixels.scaled(width: pixels.width / 2, height: pixels.height / 2) }.value
-            liveFlats[uid] = image
-            previews.invalidate(uid: uid)
-            revisions[uid, default: 0] += 1
-            if uid == currentBoard?.uid { updateAmbientTint() }
+            guard !Task.isCancelled else { return }
+            await renderLiveFlat(uid)
         }
+    }
+
+    private func renderLiveFlat(_ uid: String) async {
+        liveFlatPendingUID = nil
+        guard let engine, let pixels = engine.flatten(uid: uid) else { return }
+        let image = await Task.detached { pixels.scaled(width: pixels.width / 2, height: pixels.height / 2) }.value
+        liveFlats[uid] = image
+        previews.invalidate(uid: uid)
+        revisions[uid, default: 0] += 1
+        if uid == currentBoard?.uid { updateAmbientTint() }
+    }
+
+    /// Renders any pending edit into the preview now, so a mode change flies the latest pixels.
+    func flushLivePreview() async {
+        guard let uid = liveFlatPendingUID else { return }
+        liveFlatTask?.cancel()
+        await renderLiveFlat(uid)
+    }
+
+    /// A preview that is already in memory (this size, else any other), for instant display.
+    func cachedPreview(for board: Board, maxPixel: Int) -> CGImage? {
+        let rev = revision(of: board)
+        let want = PreviewCache.bucket(maxPixel)
+        let order = [want] + [4096, 2048, 1024, 512, 256, 128].filter { $0 != want }
+        for b in order {
+            if let hit = previews.image(for: .init(uid: board.uid, revision: rev, bucket: b)) { return hit }
+        }
+        return nil
     }
 
     // MARK: Previews

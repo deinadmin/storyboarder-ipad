@@ -13,17 +13,16 @@ struct BoardImage: View {
         let key = "\(board.uid)#\(session.revision(of: board))#\(maxPixel)"
         ZStack {
             Color.white
-            if let image {
-                Image(decorative: image, scale: 1)
+            if let shown = image ?? session.cachedPreview(for: board, maxPixel: maxPixel) {
+                Image(decorative: shown, scale: 1)
                     .resizable()
                     .interpolation(.high)
-                    .transition(.opacity)
             }
         }
         .aspectRatio(session.aspectRatio, contentMode: .fit)
         .task(id: key) {
             let loaded = await session.preview(for: board, maxPixel: maxPixel)
-            withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+            image = loaded
         }
     }
 }
