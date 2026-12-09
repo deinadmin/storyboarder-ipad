@@ -20,9 +20,12 @@ struct RootView: View {
     var body: some View {
         NavigationStack {
             LibraryView(namespace: zoom) { entry in openEntry = entry }
-                .navigationDestination(item: $openEntry) { entry in
+                // A full-screen cover keeps the zoom but, unlike a pushed screen, can have its
+                // drag-to-close gesture switched off, so strokes near the edges never dismiss it.
+                .fullScreenCover(item: $openEntry) { entry in
                     ProjectWorkspace(entry: entry)
                         .navigationTransition(.zoom(sourceID: entry.id, in: zoom))
+                        .interactiveDismissDisabled()
                 }
         }
         .onAppear(perform: applyLaunchArguments)
