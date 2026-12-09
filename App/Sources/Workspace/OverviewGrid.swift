@@ -72,7 +72,7 @@ private struct ShotHeader: View {
                 .font(Theme.mono(11))
                 .opacity(0.55)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .glassEffect(.regular, in: .capsule)
@@ -111,12 +111,12 @@ private struct OverviewCard: View {
                     Image(systemName: "waveform").font(.caption2).opacity(0.6)
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
 
             if !board.dialogue.isEmpty || !board.action.isEmpty {
                 Text(board.dialogue.isEmpty ? board.action : board.dialogue)
                     .font(.system(size: 13, design: .serif).italic())
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(Color.primary.opacity(0.7))
                     .lineLimit(2)
             }
         }

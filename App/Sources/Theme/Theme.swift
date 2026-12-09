@@ -18,11 +18,12 @@ enum Theme {
     static let lights = Animation.easeInOut(duration: 0.9)
 }
 
-/// Dims the room between paper studio (0) and screening room (1).
+/// Dims the room between the resting look (0: light paper in light mode, dark stage in dark
+/// mode) and the always-dark screening room (1).
 enum RoomLevel {
     static let studio = 0.0
-    static let overview = 0.72
-    static let library = 0.86
+    static let overview = 0.0
+    static let library = 0.0
     static let screening = 1.0
 }
 
@@ -33,7 +34,7 @@ extension Color {
 extension View {
     /// Text/chrome color that reads on the room at a given dim level.
     func roomForeground(_ dim: Double) -> some View {
-        foregroundStyle(dim > 0.5 ? Color.white : Theme.ink)
+        foregroundStyle(dim > 0.5 ? Color.white : Color.primary)
     }
 }
 

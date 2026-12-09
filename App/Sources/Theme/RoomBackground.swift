@@ -7,8 +7,13 @@ struct RoomBackground: View {
     var tint: Color = Theme.tally
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorScheme) private var scheme
+    /// Dark mode always rests on the dark stage; light mode on warm paper.
+    private var level: Double { scheme == .dark ? max(dim, 0.86) : dim }
+
     var body: some View {
-        ZStack {
+        let dim = level
+        return ZStack {
             Theme.paper
             PaperGrain()
                 .opacity(0.5 * (1 - dim))

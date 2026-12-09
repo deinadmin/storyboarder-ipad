@@ -31,11 +31,11 @@ struct ProjectWorkspace: View {
                     } actions: {
                         Button("Back to Projects") { dismiss() }.buttonStyle(.glass)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                 } else if let script, script.needsSetup {
                     ScriptSetupView(script: script) { dismiss() }
                 } else {
-                    ProgressView().tint(.white).controlSize(.large)
+                    ProgressView().controlSize(.large)
                 }
             }
         }
@@ -59,6 +59,7 @@ struct ScriptSetupView: View {
     var cancel: () -> Void
     @State private var ratio = 16.0 / 9.0
     @State private var working = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -78,7 +79,7 @@ struct ScriptSetupView: View {
             }
             .scrollIndicators(.hidden)
             Text("Choose a frame for this script’s storyboards").font(Theme.title(20))
-            AspectPicker(ratio: $ratio, onDark: true)
+            AspectPicker(ratio: $ratio, onDark: scheme == .dark)
             HStack {
                 Button("Cancel", action: cancel).buttonStyle(.glass)
                 Spacer()
@@ -96,7 +97,7 @@ struct ScriptSetupView: View {
             }
             .controlSize(.large)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .padding(44)
         .frame(maxWidth: 900)
     }
@@ -144,7 +145,7 @@ struct WorkspaceView: View {
             }
         }
         .ignoresSafeArea(.keyboard)
-        .preferredColorScheme(dim > 0.5 ? .dark : .light)
+        .preferredColorScheme(session.mode == .screening ? .dark : nil)
         .animation(Theme.lights, value: session.mode)
         .animation(Theme.lights, value: lit)
         .focusable()

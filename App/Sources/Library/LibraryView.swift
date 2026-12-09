@@ -36,7 +36,6 @@ struct LibraryView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .preferredColorScheme(.dark)
         .toolbar(.hidden, for: .navigationBar)
         .task { await library.refresh() }
         .refreshable { await library.refresh() }
@@ -68,7 +67,7 @@ struct LibraryView: View {
             HStack(alignment: .center) {
                 Text("Storyboarder")
                     .font(Theme.title(54))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                 Spacer()
                 GlassEffectContainer(spacing: 12) {
                     HStack(spacing: 12) {
@@ -91,7 +90,7 @@ struct LibraryView: View {
             Text(library.entries.count == 1 ? "1 PROJECT" : "\(library.entries.count) PROJECTS")
                 .font(Theme.mono(12, weight: .semibold))
                 .tracking(2)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(Color.primary.opacity(0.45))
                 .contentTransition(.numericText())
         }
     }
@@ -104,9 +103,9 @@ struct LibraryView: View {
             Text("Every film starts with a first frame.")
                 .font(Theme.title(26))
             Text("Create a project, or open a Storyboarder folder from Files.")
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Color.primary.opacity(0.55))
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .frame(maxWidth: .infinity)
         .padding(.top, 120)
     }
@@ -173,19 +172,19 @@ struct ProjectCard: View {
                 HStack(spacing: 8) {
                     Text(entry.name)
                         .font(Theme.title(22))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     if entry.isExternal {
                         Image(systemName: "externaldrive.connected.to.line.below")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.4))
+                            .foregroundStyle(Color.primary.opacity(0.4))
                             .help("Opened from Files")
                     }
                 }
                 Text(subtitle)
                     .font(Theme.mono(11))
                     .tracking(0.5)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(Color.primary.opacity(0.5))
             }
             .padding(.horizontal, 4)
         }
