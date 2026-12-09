@@ -24,7 +24,7 @@ struct StageView: View {
                         .opacity(live ? 1 : 0.001)
                         .animation(nil, value: live)   // hand over to the flying picture instantly
                         .allowsHitTesting(live)
-                    if live {
+                    Group {
                         if !session.guides.isEmpty {
                             GuidesOverlay(hover: hover, guides: session.guides, canvasSize: canvasSize)
                         }
@@ -34,6 +34,15 @@ struct StageView: View {
                         if session.selecting {
                             SelectionOverlay(hover: hover, selection: session.selection)
                         }
+                    }
+                    // Kept in place while the board flies, and faded in once the canvas has
+                    // taken over, so the guides don't pop on the instant it lands. (Leaving is
+                    // instant: the flying picture carries no guides.)
+                    .opacity(live ? 1 : 0)
+                    .allowsHitTesting(live)
+                    .transaction(value: live) { t in
+                        t.disablesAnimations = false
+                        t.animation = live ? .easeOut(duration: 0.25) : nil
                     }
                     HoverRing(hover: hover)
                 } else {
@@ -56,7 +65,7 @@ struct StageView: View {
                         .padding(.top, 92)
                         .padding(.bottom, 128)
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .leading))
+                        .transition(SlideOff(edge: .leading))
                 }
 
                 if active, session.selecting, let selection = session.selection, !session.isStroking {
@@ -70,7 +79,7 @@ struct StageView: View {
                         .padding(.bottom, 128)
                         .padding(.trailing, 18)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .transition(.move(edge: .trailing))
+                        .transition(SlideOff(edge: .trailing, distance: 420))
                 }
 
                 if active, session.showInspector {
@@ -79,7 +88,7 @@ struct StageView: View {
                         .padding(.bottom, 128)
                         .padding(.trailing, 18)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .transition(.move(edge: .trailing))
+                        .transition(SlideOff(edge: .trailing, distance: 420))
                 }
             }
         }

@@ -130,13 +130,32 @@ private struct OverviewCard: View {
                 .clipShape(.rect(cornerRadius: 4))
                 .opacity(hidePicture ? 0 : 1)
                 .animation(nil, value: hidePicture)
+                // Lit from a plain shape behind the picture: while the cards gather and fan out
+                // every one of them rescales each frame, and a shadow on the image itself would
+                // mean an offscreen pass over each picture per frame.
+                .background {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(.white)
+                        .shadow(color: .white.opacity(isCurrent ? 0.22 : 0.08), radius: isCurrent ? 34 : 20)
+                        .opacity(hidePicture ? 0 : 1)
+                        .animation(nil, value: hidePicture)
+                        // Gathered into one spot, every card's glow would pile up into one
+                        // bright bloom. So the glows go quickly as the cards gather, and come
+                        // back only once they have spread out.
+                        .opacity(active ? 1 : 0)
+                        .animation(active ? .easeOut(duration: 0.3).delay(0.15) : .easeOut(duration: 0.12),
+                                   value: active)
+                }
+                // The selection ring comes in as soon as Boards does, around the card the board
+                // is flying into, rather than waiting for it to land.
                 .overlay {
                     RoundedRectangle(cornerRadius: 6)
                         .strokeBorder(Theme.tally, lineWidth: 2.5)
                         .padding(-4)
-                        .opacity(isCurrent && active && !hidePicture ? 1 : 0)
+                        .opacity(isCurrent && active ? 1 : 0)
+                        .scaleEffect(isCurrent && active ? 1 : 1.04)
+                        .animation(.snappy(duration: 0.28).delay(isCurrent && active ? 0.08 : 0), value: active)
                 }
-                .shadow(color: .white.opacity(isCurrent ? 0.22 : 0.08), radius: isCurrent ? 34 : 20)
 
             HStack(alignment: .firstTextBaseline) {
                 Text(board.shot)
@@ -183,7 +202,12 @@ struct ScreeningView: View {
                 if let board = session.currentBoard {
                     BoardImage(board: board, maxPixel: 2048)
                         .frame(width: rect.width, height: rect.height)
-                        .shadow(color: .white.opacity(0.18), radius: 60)
+                        // Lit the same way as the flying picture (a shape behind it, not the
+                        // image itself), so the hand-over at landing matches to the pixel.
+                        .background {
+                            Rectangle().fill(.white)
+                                .shadow(color: .white.opacity(BoardShadow.screen.white), radius: BoardShadow.screen.radius)
+                        }
                         .position(x: rect.midX, y: rect.midY)
                         .opacity(flying ? 0 : 1)
                         .animation(nil, value: flying)

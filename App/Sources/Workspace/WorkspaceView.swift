@@ -104,10 +104,20 @@ struct ScriptSetupView: View {
 }
 
 struct WorkspaceView: View {
+    /// The screen's traits aren't touched by a window's color-scheme override.
+    private static var deviceScheme: ColorScheme {
+        UIScreen.main.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    }
+
     @Environment(ProjectSession.self) private var session
     @Environment(ScriptSession.self) private var script: ScriptSession?
     var startLit = false
     @State private var lit = false
+    /// The device's own appearance. Leaving Play hands the window this explicitly rather than
+    /// clearing the override: a cleared override reads as light for a moment before iOS
+    /// re-applies a dark system setting, which lit the room up mid-switch and then snapped it
+    /// back dark just after the board had landed.
+    @State private var systemScheme = Self.deviceScheme
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var scenePhase
 
@@ -127,6 +137,10 @@ struct WorkspaceView: View {
 
     private var dim: Double { lit ? shown.roomLevel : RoomLevel.library }
     private func hidden(_ mode: WorkspaceMode) -> Bool { flight != nil || arriving == mode }
+    /// The arriving mode lays out (so Boards can report its card frames) but stays invisible
+    /// until the flying picture is up to cover the hand-over; otherwise Boards' gathered cards
+    /// would sit on top of the still-live canvas for a few frames.
+    private func opacity(_ mode: WorkspaceMode) -> Double { arriving == mode && flight == nil ? 0 : 1 }
 
     var body: some View {
         ZStack {
@@ -134,16 +148,21 @@ struct WorkspaceView: View {
 
             if mounted.contains(.draw) {
                 StageView(active: shown == .draw, flying: hidden(.draw))
+                    .opacity(opacity(.draw))
             }
             if mounted.contains(.overview) {
                 OverviewGrid(active: shown == .overview, flying: hidden(.overview), focus: focus, frames: cardFrames)
+                    .opacity(opacity(.overview))
             }
             if mounted.contains(.screening) {
                 ScreeningView(active: shown == .screening, flying: hidden(.screening))
+                    .opacity(opacity(.screening))
             }
 
             if let flight, let board = session.currentBoard {
-                FlyingBoardView(spec: flight, board: board, glow: flight.toRadius < 0 || shown == .screening || arriving == .screening,
+                let mode = arriving
+                FlyingBoardView(spec: flight, board: board,
+                                target: { mode.map { rect(for: $0, board: board) } },
                                 begin: { shown = arriving ?? shown }, land: { land(flight.id) })
                     .id(flight.id)
             }
@@ -153,17 +172,20 @@ struct WorkspaceView: View {
         .overlay(alignment: .top) {
             if shown != .screening {
                 WorkspaceTopBar(dim: dim)
-                    .transition(.move(edge: .top))
+                    .transition(SlideOff(edge: .top))
             }
         }
         .overlay(alignment: .bottom) {
             if shown == .draw {
                 FilmStrip()
-                    .transition(.move(edge: .bottom))
+                    .transition(SlideOff(edge: .bottom))
             }
         }
         .ignoresSafeArea(.keyboard)
-        .preferredColorScheme(shown == .screening ? .dark : nil)
+        .preferredColorScheme(shown == .screening ? .dark : systemScheme)
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
+            systemScheme = Self.deviceScheme      // appearance toggled in Control Center or Settings
+        }
         .onChange(of: session.mode) { old, new in fly(to: new) }
         .animation(Theme.lights, value: lit)
         .focusable()
@@ -234,6 +256,15 @@ extension WorkspaceView {
 
     private func radius(_ mode: WorkspaceMode) -> CGFloat { mode == .overview ? 4 : 0 }
 
+    /// The shadow each mode's own picture wears (the live canvas has none).
+    private func shadow(_ mode: WorkspaceMode) -> BoardShadow {
+        switch mode {
+        case .draw: .none
+        case .overview: .card
+        case .screening: .screen
+        }
+    }
+
     /// Moves from the shown mode to `new` by flying the current board from its place in one to
     /// its place in the other: Draw's big frame shrinks into its card in Boards, and grows to the
     /// letterboxed player in Play. Chrome slides; nothing crossfades.
@@ -254,16 +285,21 @@ extension WorkspaceView {
             // Boards gather their cards where the other mode's board sits.
             if new == .overview { focus = rect(for: old, board: board) }
             else if old == .overview { focus = rect(for: new, board: board) }
+            // Frames left from an earlier visit to Boards are stale (other scroll, other board).
+            if new == .overview { cardFrames.value = [:] }
             instant { arriving = new; mounted.insert(new) }
-            // Let the destination lay out (for Boards: until the board's card reports its frame).
+            // Let the destination lay out: one frame, or for Boards until the board's card has
+            // reported a frame. The flight follows the card live after that, so there is no need
+            // to wait for the grid to finish scrolling it into place.
             for _ in 0..<40 {
-                try? await Task.sleep(for: .milliseconds(8))
+                try? await Task.sleep(for: .milliseconds(4))
                 if Task.isCancelled { return }
                 if new != .overview || cardFrames.value[board.uid] != nil { break }
             }
             guard !Task.isCancelled else { return }
             let spec = FlightSpec(id: id, from: rect(for: old, board: board), to: rect(for: new, board: board),
-                                  fromRadius: radius(old), toRadius: radius(new))
+                                  fromRadius: radius(old), toRadius: radius(new),
+                                  fromShadow: shadow(old), toShadow: shadow(new))
             instant { flight = spec }
         }
     }
