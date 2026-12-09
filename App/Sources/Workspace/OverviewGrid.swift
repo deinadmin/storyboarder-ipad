@@ -68,6 +68,7 @@ struct OverviewGrid: View {
         let board = session.boards[index]
         let isCurrent = index == session.currentIndex
         let focus = focus, active = active
+        let aspect = max(session.aspectRatio, 0.1)
         return OverviewCard(board: board, isCurrent: isCurrent, active: active, hidePicture: isCurrent && flying)
             .onTapGesture {
                 session.select(index)
@@ -80,6 +81,15 @@ struct OverviewGrid: View {
                     .scaleEffect(active ? 1 : focus.width / max(f.width, 1), anchor: .top)
                     .offset(x: active ? 0 : focus.midX - f.midX, y: active ? 0 : focus.minY - f.minY)
             }
+            // The card's real layout slot, measured outside the gather effect: its picture sits
+            // at the top, full width, at the board's aspect.
+            .background(
+                GeometryReader { g in
+                    let f = g.frame(in: .named(BoardLayout.coordinateSpace))
+                    Color.clear.preference(key: CardFramesKey.self,
+                                           value: [board.uid: CGRect(x: f.minX, y: f.minY, width: f.width, height: f.width / aspect)])
+                }
+            )
             .id(board.uid)
     }
 }
@@ -120,12 +130,6 @@ private struct OverviewCard: View {
                 .clipShape(.rect(cornerRadius: 4))
                 .opacity(hidePicture ? 0 : 1)
                 .animation(nil, value: hidePicture)
-                .background(
-                    GeometryReader { g in
-                        Color.clear.preference(key: CardFramesKey.self,
-                                               value: [board.uid: g.frame(in: .named(BoardLayout.coordinateSpace))])
-                    }
-                )
                 .overlay {
                     RoundedRectangle(cornerRadius: 6)
                         .strokeBorder(Theme.tally, lineWidth: 2.5)

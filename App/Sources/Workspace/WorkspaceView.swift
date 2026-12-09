@@ -115,7 +115,7 @@ struct WorkspaceView: View {
     /// The mode whose chrome is in. `session.mode` is the request; this follows it, animated.
     @State private var shown: WorkspaceMode = .draw
     @State private var mounted: Set<WorkspaceMode> = [.draw]
-    @State private var flight: FlyingBoard?
+    @State private var flight: FlightSpec?
     /// The mode being flown to, from the moment it starts mounting: its own picture stays
     /// hidden until the flying one lands, so it never shows at full size first.
     @State private var arriving: WorkspaceMode?
@@ -143,12 +143,9 @@ struct WorkspaceView: View {
             }
 
             if let flight, let board = session.currentBoard {
-                BoardImage(board: board, maxPixel: 2048)
-                    .frame(width: flight.rect.width, height: flight.rect.height)
-                    .clipShape(.rect(cornerRadius: flight.radius))
-                    .shadow(color: shown == .screening ? .white.opacity(0.18) : .black.opacity(0.18), radius: 24, y: 10)
-                    .position(x: flight.rect.midX, y: flight.rect.midY)
-                    .allowsHitTesting(false)
+                FlyingBoardView(spec: flight, board: board, glow: flight.toRadius < 0 || shown == .screening || arriving == .screening,
+                                begin: { shown = arriving ?? shown }, land: { land(flight.id) })
+                    .id(flight.id)
             }
         }
         .coordinateSpace(.named(BoardLayout.coordinateSpace))
@@ -251,10 +248,6 @@ extension WorkspaceView {
             return
         }
         let id = flightID
-        let instant = { (body: () -> Void) in
-            var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t, body)
-        }
         flightTask = Task { @MainActor in
             await session.flushLivePreview()
             guard !Task.isCancelled else { return }
@@ -262,22 +255,28 @@ extension WorkspaceView {
             if new == .overview { focus = rect(for: old, board: board) }
             else if old == .overview { focus = rect(for: new, board: board) }
             instant { arriving = new; mounted.insert(new) }
-            // Let the destination lay out: its cards report their frames, its chrome rests offstage.
-            try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled else { return }
-            let from = rect(for: old, board: board), to = rect(for: new, board: board)
-            instant { flight = FlyingBoard(rect: from, radius: radius(old)) }
-            try? await Task.sleep(for: .milliseconds(16))
-            guard !Task.isCancelled else { return }
-            withAnimation(.flight, completionCriteria: .logicallyComplete) {
-                flight?.rect = to
-                flight?.radius = radius(new)
-                shown = new
-            } completion: {
-                guard flightID == id else { return }
-                instant { flight = nil; arriving = nil; mounted = [new] }
+            // Let the destination lay out (for Boards: until the board's card reports its frame).
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(8))
+                if Task.isCancelled { return }
+                if new != .overview || cardFrames.value[board.uid] != nil { break }
             }
+            guard !Task.isCancelled else { return }
+            let spec = FlightSpec(id: id, from: rect(for: old, board: board), to: rect(for: new, board: board),
+                                  fromRadius: radius(old), toRadius: radius(new))
+            instant { flight = spec }
         }
+    }
+
+    /// The flying picture has landed: the new mode's own picture takes over, same frame.
+    private func land(_ id: Int) {
+        guard flight?.id == id else { return }
+        instant { flight = nil; mounted = [shown]; arriving = nil }
+    }
+
+    private func instant(_ body: () -> Void) {
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t, body)
     }
 }
 
