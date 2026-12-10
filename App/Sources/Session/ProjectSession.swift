@@ -34,7 +34,13 @@ final class ProjectSession {
 
     // Drawing
     let engine: CanvasEngine?
+    /// The board whose pixels the live canvas shows (it may be the one before the current board).
     private(set) var loadedUID: String?
+    /// The board whose pixels are decoding for the canvas, and the task doing it.
+    @ObservationIgnored private var pendingUID: String?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// Boards being decoded in the background for the next switch.
+    @ObservationIgnored private var prefetching: Set<String> = []
     var tool: Tool = .pencil { didSet { applyTool() } }
     var toolSettings: [Tool: ToolSettings] = [:] { didSet { applyTool(); persistTools() } }
     var previousTool: Tool = .pencil
@@ -107,6 +113,8 @@ final class ProjectSession {
         let session = ProjectSession(store: store, file: result.file)
         if result.migrated { session.metadataDirty = true; session.scheduleSave() }
         session.repairDesktopFiles()
+        // The first board's pixels go up before the workspace appears, so it never opens on a blank stage.
+        await session.waitForCurrentBoard()
         return session
     }
 
@@ -161,39 +169,77 @@ final class ProjectSession {
 
     // MARK: Loading board pixels
 
+    /// The current board's pixels are on the live canvas (editable, guides and overlays up).
     var canvasReady: Bool { loadedUID == currentBoard?.uid }
+    /// A picture is on the live canvas: the current board's, or the previous board's while the
+    /// current one decodes. Nil only before the first board is shown.
+    var canvasShowing: Bool { loadedUID != nil }
+
+    /// Waits until the current board's pixels are on the canvas (a project waits for its first board).
+    func waitForCurrentBoard() async { await loadTask?.value }
 
     private func loadCurrentBoard() {
         guard let engine, let board = currentBoard else { return }
         let uid = board.uid
-        if engine.show(uid: uid, referenceOpacity: board.referenceOpacity) {
+        // Resident boards show at once. So does a board with nothing on it yet: a fresh canvas is blank.
+        if engine.isResident(uid) || board.layers.isEmpty {
+            loadTask?.cancel()
+            pendingUID = nil
+            _ = engine.show(uid: uid, referenceOpacity: board.referenceOpacity)
             loadedUID = uid
             engine.acceptsInput = true
             refreshSelection()
+            prefetchNeighbours()
             return
         }
-        refreshSelection()
-        loadedUID = nil
+        // Otherwise the picture on the canvas stays (not editable) until this board's pixels are
+        // decoded, then the swap happens in one step: there is no moment without a board.
+        guard pendingUID != uid else { return }
+        loadTask?.cancel()
+        pendingUID = uid
         engine.acceptsInput = false
-        let store = store, size = engine.workingSize, layers = board.layers
-        Task {
-            let decoded = await Task.detached(priority: .userInitiated) { () -> [(LayerKey, PixelBuffer)] in
-                layers.compactMap { key, ref in
-                    guard let image = store.image(ref.url),
-                          let pixels = PixelBuffer(image: image, width: size.width, height: size.height),
-                          !pixels.isEmpty else { return nil }
-                    return (key, pixels)
-                }
-            }.value
-            guard let canvas = engine.canvas(for: uid), canvas.presentLayers.isEmpty else {
-                if currentBoard?.uid == uid { loadedUID = uid; engine.acceptsInput = true }
-                return
+        let store = store, size = engine.workingSize, layers = board.layers, opacity = board.referenceOpacity
+        loadTask = Task {
+            let decoded = await Self.decodeLayers(layers, store: store, size: size)
+            guard !Task.isCancelled, pendingUID == uid, currentBoard?.uid == uid else { return }
+            pendingUID = nil
+            engine.warm(uid: uid, referenceOpacity: opacity, layers: decoded)
+            _ = engine.show(uid: uid, referenceOpacity: opacity)
+            loadedUID = uid
+            engine.acceptsInput = true
+            refreshSelection()
+            refreshOnion()
+            prefetchNeighbours()
+        }
+    }
+
+    /// Decodes a board's layer images to working size, off the main thread.
+    private static func decodeLayers(_ layers: [LayerKey: LayerRef], store: ProjectStore,
+                                     size: (width: Int, height: Int)) async -> [(LayerKey, PixelBuffer)] {
+        await Task.detached(priority: .userInitiated) { () -> [(LayerKey, PixelBuffer)] in
+            layers.compactMap { key, ref in
+                guard let image = store.image(ref.url),
+                      let pixels = PixelBuffer(image: image, width: size.width, height: size.height),
+                      !pixels.isEmpty else { return nil }
+                return (key, pixels)
             }
-            for (key, pixels) in decoded { canvas.upload(key, pixels) }
-            if currentBoard?.uid == uid {
-                engine.acceptsInput = true
-                withAnimation(.easeOut(duration: 0.2)) { loadedUID = uid }
-                engine.show(uid: uid, referenceOpacity: board.referenceOpacity)
+        }.value
+    }
+
+    /// Decodes the boards either side of the current one in the background, so stepping to them
+    /// is instant rather than waiting on their pixels.
+    private func prefetchNeighbours() {
+        guard let engine, mode != .screening else { return }
+        for i in [currentIndex - 1, currentIndex + 1] where file.boards.indices.contains(i) {
+            let board = file.boards[i]
+            guard !engine.isResident(board.uid), !board.layers.isEmpty, !prefetching.contains(board.uid) else { continue }
+            let uid = board.uid, opacity = board.referenceOpacity, layers = board.layers
+            let store = store, size = engine.workingSize
+            prefetching.insert(uid)
+            Task {
+                let decoded = await Self.decodeLayers(layers, store: store, size: size)
+                prefetching.remove(uid)
+                engine.warm(uid: uid, referenceOpacity: opacity, layers: decoded)
             }
         }
     }

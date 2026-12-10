@@ -88,6 +88,17 @@ public final class CanvasEngine {
         return wasResident
     }
 
+    /// Makes a board resident with its pixels already decoded, without showing it, so switching to
+    /// it is instant. Pixels go in before the canvas is visible: a board is never resident half-loaded.
+    public func warm(uid: String, referenceOpacity: Double, layers: [(LayerKey, PixelBuffer)]) {
+        guard resident[uid] == nil else { return }
+        let canvas = BoardCanvas(uid: uid, width: workingSize.width, height: workingSize.height, referenceOpacity: referenceOpacity)
+        for (key, pixels) in layers { canvas.upload(key, pixels) }
+        resident[uid] = canvas
+        residentOrder.append(uid)
+        evictIfNeeded()
+    }
+
     public func canvas(for uid: String) -> BoardCanvas? { resident[uid] }
 
     public func isResident(_ uid: String) -> Bool { resident[uid] != nil }

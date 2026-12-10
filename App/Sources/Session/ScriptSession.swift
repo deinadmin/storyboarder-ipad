@@ -72,6 +72,10 @@ final class ScriptSession {
         defer { isSwitching = false }
         if let scene {
             await scene.save()
+            // The workspace stays up across scenes, so the old scene's audio stops here.
+            scene.screening.stop()
+            scene.sounds.stopAll()
+            scene.recorder.cancel()
             boardCounts[script.scenes[sceneIndex].sceneID] = scene.boards.count
         }
         let target = script.scenes[index]
@@ -206,6 +210,8 @@ extension ProjectSession {
         let session = ProjectSession(store: store, file: result.file)
         if result.migrated { session.metadataChanged() }
         session.repairDesktopFiles()
+        // The scene's first board goes up before the scene is shown, so the switch never shows a blank stage.
+        await session.waitForCurrentBoard()
         return session
     }
 
