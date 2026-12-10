@@ -9,13 +9,12 @@ struct ScenePull {
     var overscroll: CGFloat = 0
     /// A finger is on the strip. Momentum running into an end never counts as a pull.
     var interacting = false
-    /// A pull let go past the threshold, while the strip springs back and the scene opens.
-    var committed: (direction: Int, scene: Script.Scene)?
 
-    /// Far enough out for the leader frame to sit fully on the strip, one frame gap from the first board.
-    static let threshold: CGFloat = SceneLeader.width + 8
+    /// Far enough out for the leader frame, which starts just off the screen's edge and comes in
+    /// with the tape, to reach the boards' inset, where it stops: a clear gap from the first board.
+    static let threshold: CGFloat = SceneLeader.width + FilmStrip.inset + 2
 
-    var direction: Int { committed?.direction ?? (overscroll < 0 ? -1 : 1) }
+    var direction: Int { overscroll < 0 ? -1 : 1 }
     var progress: CGFloat { min(1, abs(overscroll) / Self.threshold) }
     var armed: Bool { interacting && abs(overscroll) >= Self.threshold }
 
@@ -28,6 +27,82 @@ struct ScenePull {
         if x > maxX { return x - maxX }
         return 0
     }
+}
+
+/// The tape rolling on from one scene to the next once a pull is let go. The old scene's frames
+/// and the leader run on the way they were pulled until they are off the strip; the new scene's
+/// frames follow them on at the same speed and ease to rest where the strip will settle. Driven
+/// by the clock, so it stays one continuous roll however long the scene takes to open.
+struct TapeRoll {
+    /// Points per second the tape runs at.
+    static let speed: CGFloat = 3600
+
+    struct Arrival {
+        /// When the new scene's frames start rolling on, and how far the tape has run by then.
+        var time: Date
+        var from: CGFloat
+        /// How far they roll on, from just off the strip to rest.
+        var distance: CGFloat
+        /// Where the new strip's content starts at rest, in the strip's coordinates.
+        var restLeading: CGFloat
+    }
+
+    let id = UUID()
+    /// 1: the tape runs right (to the previous scene); -1: left (to the next).
+    let sign: CGFloat
+    let leader: Script.Scene
+    let locationIndex: Int
+    /// The scene rolling off, kept for its frames.
+    let old: ProjectSession
+    /// Where things were when the pull was let go.
+    let oldOffset: CGFloat
+    let leaderInset: CGFloat
+    let sprocketPhase: CGFloat
+    let width: CGFloat
+    let start: Date
+    var arrival: Arrival?
+
+    /// The leader is last off the strip (it trails the old boards); past this it and its glow are
+    /// out of sight.
+    var outDistance: CGFloat { width - leaderInset + 24 }
+    var outEnd: Date { start.addingTimeInterval(Double(outDistance / Self.speed)) }
+
+    /// Long enough to ease from full speed to rest over the arrival's distance. A short scene
+    /// gets a little longer, so its frames don't stop dead (capped where the curve would
+    /// otherwise overshoot its resting place).
+    var settleDuration: Double { arrival.map { Self.settleDuration($0.distance) } ?? 0 }
+
+    static func settleDuration(_ distance: CGFloat) -> Double {
+        let travel = Double(distance / speed)
+        return max(1.15 * travel, min(0.26, 2.8 * travel))
+    }
+
+    var settleEnd: Date? { arrival.map { $0.time.addingTimeInterval(settleDuration) } }
+
+    /// How far the old tape has run: full speed until it is gone.
+    func outRun(at date: Date) -> CGFloat {
+        Self.speed * CGFloat(max(0, date.timeIntervalSince(start)))
+    }
+
+    /// How far the new tape has run: full speed until it starts rolling on, then easing to rest
+    /// (a Hermite curve that starts at full speed).
+    func inRun(at date: Date) -> CGFloat {
+        guard let arrival, date > arrival.time else { return outRun(at: date) }
+        let duration = settleDuration
+        guard duration > 0 else { return arrival.from + arrival.distance }
+        let u = CGFloat(min(1, max(0, date.timeIntervalSince(arrival.time) / duration)))
+        let startVelocity = Self.speed * CGFloat(duration)
+        return arrival.from + (u * u * u - 2 * u * u + u) * startVelocity + (3 * u * u - 2 * u * u * u) * arrival.distance
+    }
+
+    /// Where the new strip's content starts, in the strip's coordinates; nil until it has opened.
+    func incomingLeading(at date: Date) -> CGFloat? {
+        guard let arrival else { return nil }
+        return arrival.restLeading + sign * (inRun(at: date) - arrival.from - arrival.distance)
+    }
+
+    /// The sprocket holes run with the tape that stays: the old one until the new one arrives.
+    func sprocketPhase(at date: Date) -> CGFloat { sprocketPhase - sign * inRun(at: date) }
 }
 
 /// The neighbouring scene's leader, spliced onto the end of the tape: it rides in with the pull,
@@ -67,13 +142,10 @@ struct SceneLeader: View {
         .padding(6)
         .frame(width: Self.width, height: height, alignment: .topLeading)
         .background {
-            // The scene's color develops as the pull comes on, like the scene cards at full strength.
-            ZStack {
-                RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.06))
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(SceneColor.gradient(locationIndex))
-                    .opacity(lit ? 1 : 0.15 + 0.45 * progress)
-            }
+            // In the scene's color, like its scene card.
+            RoundedRectangle(cornerRadius: 4)
+                .fill(SceneColor.gradient(locationIndex))
+                .opacity(lit ? 1 : 0.7)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 5)
@@ -82,6 +154,8 @@ struct SceneLeader: View {
                 .padding(-1.5)
         }
         .shadow(color: lit ? SceneColor.color(locationIndex).opacity(0.6) : .clear, radius: 10)
+        // Half there while it's only being pulled; whole once letting go will open the scene.
+        .opacity(lit ? 1 : 0.5)
         .scaleEffect(lit ? 1.04 : 1)
         .animation(Theme.snap, value: lit)
         .accessibilityHidden(true)      // the script panel and Navigation menu step scenes for VoiceOver

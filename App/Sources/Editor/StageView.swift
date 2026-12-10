@@ -23,10 +23,13 @@ struct StageView: View {
                     // current one decodes; editable only once the current board is on it.
                     let shown = session.canvasShowing && !flying && active
                     let live = session.canvasReady && shown
-                    // A new scene brings its own canvas: the old one crossfades out as the new one fades in.
+                    // A new scene brings its own canvas. It fades in over the old one, which stays
+                    // fully opaque underneath until it's covered, so the sheet never thins and only
+                    // the drawing crossfades.
                     CanvasHost(session: session, hover: hover, insets: insets, selecting: session.selecting)
                         .id(session.store.sceneURL)
-                        .transition(.opacity)
+                        .transition(.asymmetric(insertion: .opacity,
+                                                removal: .modifier(active: Underlay(active: true), identity: Underlay(active: false))))
                         .opacity(shown ? 1 : 0.001)
                         .animation(nil, value: shown)   // hand over to the flying picture instantly
                         .allowsHitTesting(live)
@@ -107,4 +110,16 @@ struct StageView: View {
     }
 
     private var showScript: Bool { script?.showPanel == true && !session.showInspector }
+}
+
+/// A view on its way out that stays put underneath whatever replaces it. The opacity barely
+/// changes, but it is animatable, so the view is kept until the transition ends.
+private struct Underlay: ViewModifier {
+    var active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(active ? 0.999 : 1)
+            .zIndex(active ? -1 : 0)
+    }
 }

@@ -23,6 +23,8 @@ final class ScriptSession {
     var lastError: String?
     @ObservationIgnored private var watcher: ScriptWatcher?
     @ObservationIgnored private var loadedModified: Date?
+    /// A neighbouring scene being opened ahead of a switch to it.
+    @ObservationIgnored private var prefetched: (index: Int, atEnd: Bool, task: Task<ProjectSession, Error>)?
 
     var currentScene: Script.Scene? { script.scenes.indices.contains(sceneIndex) ? script.scenes[sceneIndex] : nil }
     var needsSetup: Bool { settings == nil }
@@ -79,10 +81,14 @@ final class ScriptSession {
             scene.recorder.cancel()
             boardCounts[script.scenes[sceneIndex].sceneID] = scene.boards.count
         }
+        let next: ProjectSession
+        if let early = prefetched, early.index == index, early.atEnd == atEnd, let opened = try? await early.task.value {
+            next = opened
+        } else {
+            next = try await Self.load(script.scenes[index], project: project, settings: settings, atEnd: atEnd)
+        }
+        prefetched = nil
         let target = script.scenes[index]
-        let project = project
-        let store = try await Task.detached { try project.store(for: target, aspectRatio: settings.aspectRatio) }.value
-        let next = try await ProjectSession.open(store: store, atEnd: atEnd)
         next.showInspector = false
         openedScenes += 1
         withAnimation(Theme.morph) {
@@ -103,6 +109,25 @@ final class ScriptSession {
             do { try await openScene(target, atEnd: continuous && delta < 0) }
             catch { lastError = error.localizedDescription }
         }
+    }
+
+    private static func load(_ scene: Script.Scene, project: ScriptProject, settings: ScriptProject.Settings,
+                             atEnd: Bool) async throws -> ProjectSession {
+        let store = try await Task.detached { try project.store(for: scene, aspectRatio: settings.aspectRatio) }.value
+        return try await ProjectSession.open(store: store, atEnd: atEnd)
+    }
+
+    /// Starts opening the scene `delta` steps away ahead of a switch to it (the film strip pulled
+    /// toward it), so the switch itself is quick. Only scenes already storyboarded: opening one
+    /// that isn't creates its folder, which waits for an actual switch.
+    func prefetch(_ delta: Int, continuous: Bool) {
+        let index = sceneIndex + delta
+        let atEnd = continuous && delta < 0
+        guard script.scenes.indices.contains(index), let settings, !isSwitching,
+              boardCounts[script.scenes[index].sceneID] != nil else { return }
+        if let early = prefetched, early.index == index, early.atEnd == atEnd { return }
+        let scene = script.scenes[index], project = project
+        prefetched = (index, atEnd, Task { try await Self.load(scene, project: project, settings: settings, atEnd: atEnd) })
     }
 
     /// The scene `delta` steps from the open one, if there is one.
@@ -142,6 +167,7 @@ final class ScriptSession {
                 loadedModified = project.modified
                 guard !loaded.script.scenes.isEmpty else { return }
                 let openID = currentScene?.sceneID
+                prefetched = nil      // scene indices may have moved
                 withAnimation(Theme.morph) { script = loaded.script }
                 if loaded.addedIDs { addedSceneIDs = true }
                 refreshCounts()
