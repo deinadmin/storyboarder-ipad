@@ -2,14 +2,17 @@ import SwiftUI
 import StoryboardKit
 
 /// The bottom film strip: a dark band with sprocket holes, a cut marker at every new shot,
-/// and the current board lit.
+/// and the current board lit. In a script project, pulling it well past either end and letting
+/// go opens the scene before or after.
 struct FilmStrip: View {
     @Environment(ProjectSession.self) private var session
+    @Environment(ScriptSession.self) private var script: ScriptSession?
     /// Live horizontal content offset, so the sprocket holes travel with the frames like one tape.
     @State private var tapeOffset: CGFloat = 0
     /// True while the last board is current: the strip stays pinned to its end as it grows.
     @State private var pinnedToEnd = false
     @State private var dragging: String?
+    @State private var pull = ScenePull()
 
     private let frameHeight: CGFloat = 56
     private static let addButtonID = "film-strip-add"
@@ -42,12 +45,20 @@ struct FilmStrip: View {
                 .padding(.horizontal, 10)
             }
             .scrollIndicators(.hidden)
+            // Bounces even when the boards don't fill the strip, so a short scene can still be pulled.
+            .scrollBounceBehavior(.always, axes: .horizontal)
+            .overlay { leader }
             // While parked at the end, growth keeps the trailing edge in place, so a new frame
             // pushes the strip along with it instead of sliding off screen.
             .defaultScrollAnchor(pinnedToEnd ? .trailing : .leading, for: .sizeChanges)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in tapeOffset = x }
-            .onScrollPhaseChange { _, phase in
+            .onScrollGeometryChange(for: CGFloat.self, of: ScenePull.overscroll) { _, o in pull.overscroll = o }
+            .onScrollPhaseChange { old, phase in
                 if phase == .interacting { pinnedToEnd = false }
+                let released = old == .interacting && phase != .interacting && armed
+                pull.interacting = phase == .interacting
+                if released { switchScene(pull.direction) }
+                if phase == .idle { pull.committed = nil }
             }
             .onChange(of: session.currentIndex, initial: true) { _, _ in follow(proxy) }
             .onChange(of: session.boards.count) { _, _ in follow(proxy) }
@@ -67,6 +78,44 @@ struct FilmStrip: View {
         .padding(.horizontal, 24)
         .padding(.bottom, 10)
         .sensoryFeedback(.selection, trigger: session.currentIndex)
+        .sensoryFeedback(.impact(weight: .medium), trigger: armed) { _, now in now }
+        .onChange(of: session.store.sceneURL) { _, _ in pull.committed = nil }
+    }
+
+    /// The scene a pull in the current direction leads to.
+    private var pullTarget: Script.Scene? { pull.committed?.scene ?? script?.neighbor(pull.direction) }
+
+    /// Letting go now would switch scenes.
+    private var armed: Bool { pull.armed && pullTarget != nil && script?.isSwitching == false }
+
+    private func switchScene(_ direction: Int) {
+        guard let scene = pullTarget else { return }
+        pull.committed = (direction, scene)
+        script?.step(direction, continuous: true)
+    }
+
+    /// The neighbouring scene's leader frame, glued one gap outside the first (or last) board so
+    /// it comes in with the tape, then held at the strip's end once the pull is far enough.
+    @ViewBuilder
+    private var leader: some View {
+        let showing = pull.committed != nil || (pull.interacting && pull.overscroll != 0)
+        ZStack(alignment: pull.direction < 0 ? .leading : .trailing) {
+            Color.clear
+            if showing, let scene = pullTarget, let script {
+                // Glued to the tape; held at the strip's end while pulled past it, then let ride
+                // back out with the tape once the switch is committed.
+                let glued = 10 + abs(pull.overscroll) - ScenePull.threshold
+                let x = pull.committed != nil ? glued : min(10, glued)
+                SceneLeader(scene: scene, locationIndex: script.locationIndex(of: scene), direction: pull.direction,
+                            progress: pull.committed != nil ? 1 : pull.progress,
+                            lit: armed || pull.committed != nil, height: frameHeight)
+                    .offset(x: pull.direction < 0 ? x : -x)
+                    .transition(.opacity)
+            }
+        }
+        .clipShape(.rect)
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.2), value: showing)
     }
 
     /// Keeps the current board in view. On the last board, run to the very end so the "+" stays

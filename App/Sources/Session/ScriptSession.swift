@@ -65,7 +65,8 @@ final class ScriptSession {
     func color(of scene: Script.Scene) -> Color { SceneColor.color(script.locationIndex(of: scene) ?? 0) }
     func locationIndex(of scene: Script.Scene) -> Int { script.locationIndex(of: scene) ?? 0 }
 
-    func openScene(_ index: Int, force: Bool = false) async throws {
+    /// - Parameter atEnd: Open on the scene's last board, for arriving from the scene after it.
+    func openScene(_ index: Int, force: Bool = false, atEnd: Bool = false) async throws {
         guard script.scenes.indices.contains(index), let settings, !isSwitching else { return }
         if scene != nil, index == sceneIndex, !force { return }
         isSwitching = true
@@ -81,7 +82,7 @@ final class ScriptSession {
         let target = script.scenes[index]
         let project = project
         let store = try await Task.detached { try project.store(for: target, aspectRatio: settings.aspectRatio) }.value
-        let next = try await ProjectSession.open(store: store)
+        let next = try await ProjectSession.open(store: store, atEnd: atEnd)
         next.showInspector = false
         openedScenes += 1
         withAnimation(Theme.morph) {
@@ -93,10 +94,21 @@ final class ScriptSession {
         if let s = self.settings { try? project.writeSettings(s) }
     }
 
-    func step(_ delta: Int) {
+    /// - Parameter continuous: Going back lands on the previous scene's last board, so the
+    ///   boards read on as one tape (the film strip's pull-to-switch).
+    func step(_ delta: Int, continuous: Bool = false) {
         let target = sceneIndex + delta
         guard script.scenes.indices.contains(target) else { return }
-        Task { do { try await openScene(target) } catch { lastError = error.localizedDescription } }
+        Task {
+            do { try await openScene(target, atEnd: continuous && delta < 0) }
+            catch { lastError = error.localizedDescription }
+        }
+    }
+
+    /// The scene `delta` steps from the open one, if there is one.
+    func neighbor(_ delta: Int) -> Script.Scene? {
+        let target = sceneIndex + delta
+        return script.scenes.indices.contains(target) ? script.scenes[target] : nil
     }
 
     func noteBoardCountChanged() {
@@ -205,12 +217,13 @@ final class ScriptSession {
 }
 
 extension ProjectSession {
-    static func open(store: ProjectStore) async throws -> ProjectSession {
+    static func open(store: ProjectStore, atEnd: Bool = false) async throws -> ProjectSession {
         let result = try await store.load()
         let session = ProjectSession(store: store, file: result.file)
         if result.migrated { session.metadataChanged() }
         session.repairDesktopFiles()
-        // The scene's first board goes up before the scene is shown, so the switch never shows a blank stage.
+        if atEnd { session.select(session.boards.count - 1) }
+        // The scene's opening board goes up before the scene is shown, so the switch never shows a blank stage.
         await session.waitForCurrentBoard()
         return session
     }
