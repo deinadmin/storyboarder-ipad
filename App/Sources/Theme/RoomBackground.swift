@@ -6,6 +6,7 @@ struct RoomBackground: View {
     var dim: Double
     var tint: Color = Theme.tally
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.ambientPaused) private var ambientPaused
 
     @Environment(\.colorScheme) private var scheme
     /// Dark mode always rests on the dark stage; light mode on warm paper.
@@ -20,7 +21,7 @@ struct RoomBackground: View {
             Theme.stage
                 .opacity(dim)
             if dim > 0.01 {
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || ambientPaused)) { context in
                     AmbientMesh(time: context.date.timeIntervalSinceReferenceDate, tint: tint)
                 }
                 .opacity(dim * 0.55)
@@ -88,4 +89,9 @@ struct PaperGrain: View {
     @Previewable @State var dim = 0.0
     RoomBackground(dim: dim)
         .overlay { Slider(value: $dim).frame(width: 300) }
+}
+
+extension EnvironmentValues {
+    /// Stops the ambient background animation, e.g. while a full-screen cover hides it.
+    @Entry var ambientPaused = false
 }

@@ -282,3 +282,47 @@ private func tempCopy(_ name: String) throws -> URL {
         #expect(s.lines[4].text == "CUT TO:")
     }
 }
+
+@Suite struct ScriptUpdateTests {
+    @Test func carriesSceneIDsOverToANewVersion() {
+        let previous = "INT. KITCHEN - NIGHT #1-AAAAA#\n\nShe waits.\n\nEXT. ROOF - DAY #2-BBBBB#\n\nINT. KITCHEN - NIGHT #3-CCCCC#\n\nEXT. PARK - DAY #4-DDDDD#"
+        // Re-exported without IDs, the roof scene moved, the park cut, a new scene added.
+        let new = "EXT. ROOF - DAY\n\nINT. kitchen -  night\n\nHe arrives.\n\nINT. GARAGE - DAY\n\nINT. KITCHEN - NIGHT #3-CCCCC#"
+        var n = 0
+        let (out, merge) = Fountain.mergeSceneIDs(new, previous: previous) { n += 1; return "NEW\(n)" }
+        #expect(out == "EXT. ROOF - DAY #2-BBBBB#\n\nINT. kitchen -  night #1-AAAAA#\n\nHe arrives.\n\nINT. GARAGE - DAY #3-NEW1#\n\nINT. KITCHEN - NIGHT #3-CCCCC#")
+        #expect(merge == Fountain.SceneIDMerge(kept: 1, matched: 2, added: 1, removed: 1))
+    }
+
+    @Test func adoptsABoardsProjectAsItsFirstScene() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appending(path: "adopt-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: parent) }
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let store = try ProjectStore.create(in: parent, name: "Night", aspectRatio: 2.39)
+        try Data([1, 2, 3]).write(to: store.imagesURL.appending(path: "board-1-X-fill.png"))
+
+        let project = try ScriptProject.adopt(folder: store.folderURL, script: "INT. DINER - NIGHT\n\nRain.\n\nEXT. STREET - NIGHT")
+        #expect(project.scriptURL.lastPathComponent == "Night.fountain")
+        #expect(project.readSettings()?.aspectRatio == 2.39)
+        let script = try project.load().script
+        #expect(script.scenes.count == 2)
+        let folder = try #require(project.existingFolder(for: script.scenes[0]))
+        #expect(ProjectStore.sceneFile(inFolder: folder)?.lastPathComponent == "\(folder.lastPathComponent).storyboarder")
+        #expect(fm.fileExists(atPath: folder.appending(path: "images/board-1-X-fill.png").path))
+        #expect(project.existingFolder(for: script.scenes[1]) == nil)
+        // Nothing left behind but the script and storyboards/.
+        let top = try fm.contentsOfDirectory(atPath: store.folderURL.path).sorted()
+        #expect(top == ["Night.fountain", "storyboards"])
+    }
+
+    @Test func adoptRefusesAScriptWithoutScenes() throws {
+        let fm = FileManager.default
+        let parent = fm.temporaryDirectory.appending(path: "adopt-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: parent) }
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let store = try ProjectStore.create(in: parent, name: "Plain", aspectRatio: 1.78)
+        #expect(throws: ScriptProject.AdoptError.self) { try ScriptProject.adopt(folder: store.folderURL, script: "Just some words.") }
+        #expect(ProjectStore.sceneFile(inFolder: store.folderURL) != nil)
+    }
+}

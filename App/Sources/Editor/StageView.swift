@@ -54,7 +54,7 @@ struct StageView: View {
                 if let board = session.currentBoard, !session.canvasReady, !flying {
                     BoardImage(board: board, maxPixel: 2048)
                         .frame(width: rect.width, height: rect.height)
-                        .shadow(color: .black.opacity(0.18), radius: 24, y: 14)
+                        .shadow(color: .black.opacity(BoardShadow.sheet.black), radius: BoardShadow.sheet.radius, y: BoardShadow.sheet.y)
                         .position(x: rect.midX, y: rect.midY)
                         .allowsHitTesting(false)
                 }

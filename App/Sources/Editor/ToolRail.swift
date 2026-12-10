@@ -33,70 +33,98 @@ extension Tool {
 
 /// The floating glass tool rail: tools, a size and an opacity slider, and the tool's palette.
 /// It recedes while you draw so the drawing stays in front.
+///
+/// Its layout is the same for every tool (the palette only dims for the eraser), so switching
+/// never rebuilds the sliders or interrupts a drag along the tool column.
 struct ToolRail: View {
     @Environment(ProjectSession.self) private var session
-    @Namespace private var pill
+    /// The height the rail may use, and its own height with the full and with the folded palette.
+    @State private var available: CGFloat = .infinity
+    @State private var fullHeight: CGFloat = 0
+    @State private var compactHeight: CGFloat = 0
+
+    private enum Fit { case full, compact, scroll }
+
+    /// Short screens: fold the palette into one swatch first, scroll only as a last resort.
+    private var fit: Fit {
+        if fullHeight == 0 || available >= fullHeight { return .full }
+        if compactHeight == 0 || available >= compactHeight { return .compact }
+        return .scroll
+    }
 
     var body: some View {
-        // Short screens: fold the palette into one swatch first, scroll only as a last resort.
-        ViewThatFits(in: .vertical) {
-            rail(compact: false)
-            rail(compact: true)
-            ScrollView(.vertical) { rail(compact: true).padding(.vertical, 4) }
-                .scrollIndicators(.hidden)
-                .scrollClipDisabled()
-                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
-                                             .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
-                                     startPoint: .top, endPoint: .bottom))
+        let fit = fit
+        Group {
+            if fit == .scroll {
+                ScrollView(.vertical) { rail(compact: true).padding(.vertical, 4) }
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
+                                                 .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+            } else {
+                rail(compact: fit == .compact)
+            }
         }
         .opacity(session.isStroking ? 0.12 : 1)
-        .scaleEffect(session.isStroking ? 0.97 : 1, anchor: .leading)
+        .scaleEffect(session.isStroking ? 0.97 : 1, anchor: .topLeading)
         .animation(session.isStroking ? .easeOut(duration: 0.2) : .easeOut(duration: 0.45).delay(0.35), value: session.isStroking)
-        .animation(Theme.snap, value: session.tool)
+        // minHeight 0: report the space we're offered even when the rail is taller than it.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { available = $0 }
         .sensoryFeedback(.selection, trigger: session.tool)
-        .background { shortcuts }
+        .sensoryFeedback(.selection, trigger: session.selecting)
     }
 
     private func rail(compact: Bool) -> some View {
-        GlassEffectContainer(spacing: 12) {
-            VStack(spacing: 12) {
-                VStack(spacing: 2) {
-                    ForEach(Tool.allCases) { tool in
-                        ToolButton(tool: tool, selected: session.tool == tool && !session.selecting, pill: pill)
-                    }
-                    Divider().frame(width: 28).padding(.vertical, 3)
-                    LassoButton(selected: session.selecting, pill: pill)
-                }
-                .padding(5)
-                .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        let settings = session.settings
+        let erasing = session.tool == .eraser
+        let current = session.selecting ? ToolColumn.lasso : (Tool.allCases.firstIndex(of: session.tool) ?? 0)
+        let dots = Tool.allCases.map { $0 == .eraser ? nil : (session.toolSettings[$0]?.color ?? $0.defaults.color) }
 
-                VStack(spacing: 14) {
-                    RailSlider(value: sizeBinding, range: 0...1, label: sizeLabel) { _ in
-                        SizeDot(size: session.settings.size, color: session.tool == .eraser ? .gray : Color(session.settings.color),
-                                opacity: session.settings.opacity)
-                    }
-                    RailSlider(value: opacityBinding, range: 0.05...1, label: "\(Int(session.settings.opacity * 100))%") { v in
-                        Circle()
-                            .fill(Color(session.settings.color).opacity(v))
-                            .overlay(Circle().strokeBorder(.primary.opacity(0.15)))
-                            .frame(width: 14, height: 14)
-                    }
-                    .disabled(session.tool == .eraser)
-                    .opacity(session.tool == .eraser ? 0.35 : 1)
-                }
-                .padding(.vertical, 12)
-                .padding(.horizontal, 6)
-                .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        return VStack(spacing: 12) {
+            ToolColumn(current: current, dots: dots)
+                .equatable()
 
-                if session.tool != .eraser {
-                    Group { if compact { CompactPalette() } else { PaletteColumn() } }
+            VStack(spacing: 14) {
+                RailSlider(value: sizeBinding, range: 0...1, label: sizeLabel(settings.size)) { _ in
+                    SizeDot(size: settings.size, color: erasing ? .gray : Color(settings.color), opacity: settings.opacity)
+                }
+                RailSlider(value: opacityBinding, range: 0.05...1, label: "\(Int(settings.opacity * 100))%") { v in
+                    Circle()
+                        .fill(Color(settings.color).opacity(v))
+                        .overlay(Circle().strokeBorder(.primary.opacity(0.15)))
+                        .frame(width: 14, height: 14)
+                }
+                .allowsHitTesting(!erasing)
+                .opacity(erasing ? 0.35 : 1)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 6)
+            // Only the thumbs react to touch; the panel stays still under them.
+            .glassEffect(.regular, in: .rect(cornerRadius: 28))
+
+            Group {
+                if compact {
+                    CompactPalette(color: settings.color, palette: settings.palette)
+                        .equatable()
+                } else {
+                    PaletteColumn(color: settings.color, palette: settings.palette)
+                        .equatable()
                         .padding(8)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 28))
-                        .transition(.blurReplace)
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 28))
                 }
             }
+            // The eraser has no color: dim the palette rather than remove it, so nothing moves.
+            .opacity(erasing ? 0.3 : 1)
+            .allowsHitTesting(!erasing)
+            .accessibilityHidden(erasing)
         }
-
+        .animation(.snappy(duration: 0.2), value: erasing)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if compact { compactHeight = h } else { fullHeight = h }
+        }
     }
 
     // Size uses a log scale so small pencils and big tones are both easy to dial in.
@@ -111,102 +139,124 @@ struct ToolRail: View {
         Binding(get: { session.settings.opacity }, set: { v in session.updateSettings { $0.opacity = v } })
     }
 
-    private var sizeLabel: String {
-        let s = session.settings.size
-        return s < 10 ? String(format: "%.1f", s) : "\(Int(s.rounded()))"
-    }
-
-    /// Desktop shortcuts: 1–7 tools, 8/9/0 palette, [ ] size.
-    private var shortcuts: some View {
-        Group {
-            ForEach(Tool.allCases) { tool in
-                Button("") { session.selectTool(tool) }.keyboardShortcut(tool.shortcut, modifiers: [])
-            }
-            ForEach(Array(["8", "9", "0"].enumerated()), id: \.offset) { i, key in
-                Button("") {
-                    if session.settings.palette.indices.contains(i) { session.updateSettings { $0.color = $0.palette[i] } }
-                }
-                .keyboardShortcut(KeyEquivalent(Character(key)), modifiers: [])
-            }
-            Button("") { session.updateSettings { $0.size = Tool.stepSize($0.size, up: true) } }.keyboardShortcut("]", modifiers: [])
-            Button("") { session.updateSettings { $0.size = Tool.stepSize($0.size, up: false) } }.keyboardShortcut("[", modifiers: [])
-            Button("") { withAnimation(Theme.snap) { session.setSelecting(!session.selecting) } }.keyboardShortcut("l", modifiers: [])
-        }
-        .opacity(0)
-        .accessibilityHidden(true)
+    private func sizeLabel(_ s: Double) -> String {
+        s < 10 ? String(format: "%.1f", s) : "\(Int(s.rounded()))"
     }
 }
 
-private struct ToolButton: View {
+/// The tools and the lasso in one glass column, with the system tab bar's selection: tap a
+/// tool, or slide along the column and the selection lifts off as UIKit's liquid lens, riding
+/// the finger and tinting what it is over; the tool under it is taken when the finger lifts.
+private struct ToolColumn: View, Equatable {
     @Environment(ProjectSession.self) private var session
-    let tool: Tool
-    var selected: Bool
-    var pill: Namespace.ID
+    /// The selected row: a tool's index, or `lasso`.
+    let current: Int
+    /// Each tool's color dot (none for the eraser).
+    let dots: [RGB?]
+    @Environment(\.colorScheme) private var scheme
 
-    var body: some View {
-        Button {
-            session.selectTool(tool)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: tool.symbol)
-                    .font(.system(size: 19, weight: selected ? .semibold : .regular))
-                    .frame(width: 46, height: 46)
-                    .symbolEffect(.bounce, value: selected)
-                if tool != .eraser {
-                    Circle()
-                        .fill(Color(session.toolSettings[tool]?.color ?? tool.defaults.color))
-                        .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1))
-                        .frame(width: 9, height: 9)
-                        .offset(x: -7, y: -7)
-                }
-            }
-            .background {
-                if selected {
-                    Circle()
-                        .fill(.primary.opacity(0.13))
-                        .matchedGeometryEffect(id: "pill", in: pill)
-                }
-            }
-            .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(selected ? Theme.tally : .primary)
-        .hoverEffect(.highlight)
-        .help(tool.displayName)
-        .accessibilityLabel(tool.displayName)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    private static let row: CGFloat = 48
+    private static let gap: CGFloat = 11
+    private static let pad: CGFloat = 5
+    private static let width: CGFloat = 46
+    /// Above the first row and below the lasso: rows are taller than the lens, so this is
+    /// trimmed by the difference to leave the lens the same margin there as at its sides,
+    /// concentric with the column's rounded ends.
+    private static let endPad = pad - (row - width) / 2
+    private static let tools = Tool.allCases
+    static var lasso: Int { tools.count }
+
+    static func == (a: Self, b: Self) -> Bool { a.current == b.current && a.dots == b.dots }
+
+    private static func center(_ i: Int) -> CGFloat {
+        CGFloat(i) * row + row / 2 + (i >= lasso ? gap : 0)
     }
-}
 
-/// The lasso: select, then fill, erase, move, scale, rotate or flip what's inside.
-private struct LassoButton: View {
-    @Environment(ProjectSession.self) private var session
-    var selected: Bool
-    var pill: Namespace.ID
+    /// Where the lens rests on each row, in the padded column's coordinates.
+    private static let slots: [CGRect] = (0...lasso).map { i in
+        CGRect(x: pad, y: endPad + center(i) - width / 2, width: width, height: width)
+    }
 
     var body: some View {
-        Button {
-            withAnimation(Theme.snap) { session.setSelecting(!selected) }
-        } label: {
-            Image(systemName: "lasso")
-                .font(.system(size: 19, weight: selected ? .semibold : .regular))
-                .frame(width: 46, height: 46)
-                .symbolEffect(.bounce, value: selected)
-                .background {
-                    if selected {
-                        Circle()
-                            .fill(.primary.opacity(0.13))
-                            .matchedGeometryEffect(id: "pill", in: pill)
+        LensBar(axis: .vertical, shape: .rounded(28), slots: Self.slots, selected: current,
+                content: { glyphs(tinted: $0) },
+                onEnd: { target, moved in
+                    // A plain tap on the lasso while it's on puts the pencil back in hand.
+                    if target == Self.lasso, session.selecting, !moved {
+                        session.setSelecting(false)
+                    } else if target != current {
+                        pick(target)
                     }
-                }
-                .contentShape(.circle)
+                })
+    }
+
+    /// The column of glyphs, plain or tinted: `LensBar` stacks the two and masks the tinted one
+    /// to the lens, so whatever is inside it is tinted and the rest plain.
+    private func glyphs(tinted: Bool) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(Self.tools.enumerated()), id: \.element) { i, tool in
+                ToolGlyph(symbol: tool.symbol, dot: dots[i], tinted: tinted)
+                    .equatable()
+                    .frame(height: Self.row)
+                    .help(tool.displayName)
+                    .accessibilityElement()
+                    .accessibilityLabel(tool.displayName)
+                    .accessibilityAddTraits(i == current ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { pick(i) }
+            }
+            Capsule().fill((scheme == .dark ? Color.white : Color.black).opacity(0.14))
+                .frame(width: 26, height: 1).frame(height: Self.gap)
+            ToolGlyph(symbol: "lasso", dot: nil, tinted: tinted)
+                .equatable()
+                .frame(height: Self.row)
+                .help("Lasso (L)")
+                .accessibilityElement()
+                .accessibilityLabel("Lasso")
+                .accessibilityAddTraits(current == Self.lasso ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { session.setSelecting(!session.selecting) }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(selected ? Theme.tally : .primary)
+        .frame(width: Self.width)
+        .padding(.horizontal, Self.pad)
+        .padding(.vertical, Self.endPad)
+    }
+
+    private func pick(_ i: Int) {
+        if i == Self.lasso {
+            if !session.selecting { session.setSelecting(true) }
+        } else {
+            session.selectTool(Self.tools[i])
+        }
+    }
+}
+
+/// One tool's icon and color dot. Plain values only, so a slider tick or another tool's change
+/// doesn't redraw it.
+private struct ToolGlyph: View, Equatable {
+    let symbol: String
+    let dot: RGB?
+    /// The copy drawn inside the selection lens.
+    let tinted: Bool
+    /// A fixed ink rather than `.primary`: masked, the glass's vibrant `.primary` comes out blank.
+    @Environment(\.colorScheme) private var scheme
+
+    static func == (a: Self, b: Self) -> Bool { a.symbol == b.symbol && a.dot == b.dot && a.tinted == b.tinted }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(tinted ? Theme.tally : scheme == .dark ? Color.white : Color.black)
+                .frame(width: 46, height: 46)
+            if let dot {
+                Circle()
+                    .fill(Color(dot))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1))
+                    .frame(width: 9, height: 9)
+                    .offset(x: -7, y: -7)
+            }
+        }
+        .contentShape(.circle)
         .hoverEffect(.highlight)
-        .help("Lasso (L)")
-        .accessibilityLabel("Lasso")
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -228,8 +278,8 @@ private struct RailSlider<Thumb: View>: View {
             Capsule().fill(.primary.opacity(0.3)).frame(width: 8, height: max(8, height * t))
             thumb(value)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(.background).shadow(color: .black.opacity(0.18), radius: 4, y: 2))
-                .scaleEffect(dragging ? 1.18 : 1)
+                .glassEffect(.regular.tint(.white.opacity(0.12)).interactive(), in: .circle)
+                .scaleEffect(dragging ? 1.22 : 1)
                 .offset(y: -(height - 34) * t)
         }
         .frame(width: 40, height: height)
@@ -281,13 +331,17 @@ private struct SizeDot: View {
 }
 
 /// The tool's three palette colors plus a custom color. Long-press a swatch to store the current color in it.
-private struct PaletteColumn: View {
+private struct PaletteColumn: View, Equatable {
     @Environment(ProjectSession.self) private var session
+    let color: RGB
+    let palette: [RGB]
+
+    static func == (a: Self, b: Self) -> Bool { a.color == b.color && a.palette == b.palette }
 
     var body: some View {
         VStack(spacing: 8) {
-            ForEach(Array(session.settings.palette.enumerated()), id: \.offset) { i, rgb in
-                let selected = rgb == session.settings.color
+            ForEach(Array(palette.enumerated()), id: \.offset) { i, rgb in
+                let selected = rgb == color
                 Circle()
                     .fill(Color(rgb))
                     .overlay(Circle().strokeBorder(.white, lineWidth: selected ? 2.5 : 1))
@@ -296,41 +350,50 @@ private struct PaletteColumn: View {
                     .scaleEffect(selected ? 1.12 : 1)
                     .shadow(color: selected ? Color(rgb).opacity(0.6) : .clear, radius: 6)
                     .contentShape(.circle)
-                    .onTapGesture { withAnimation(Theme.snap) { session.updateSettings { $0.color = rgb } } }
+                    .onTapGesture { withAnimation(.snappy(duration: 0.2)) { session.updateSettings { $0.color = rgb } } }
                     .onLongPressGesture {
                         session.updateSettings { $0.palette[i] = $0.color }
                     }
-                    .sensoryFeedback(.impact(weight: .light), trigger: session.settings.palette[i])
+                    .sensoryFeedback(.impact(weight: .light), trigger: palette[i])
                     .accessibilityLabel("Palette color \(i + 1)")
                     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
             ColorPicker("Custom color", selection: Binding(
-                get: { Color(session.settings.color) },
+                get: { Color(color) },
                 set: { c in session.updateSettings { $0.color = RGB(c) } }
             ), supportsOpacity: false)
             .labelsHidden()
             .frame(width: 28, height: 28)
+            .padding(3)
+            .glassEffect(.regular.interactive(), in: .circle)
         }
     }
 }
 
 /// The palette folded into the current color: tap to pick one of the three swatches or a custom color.
-private struct CompactPalette: View {
+private struct CompactPalette: View, Equatable {
     @Environment(ProjectSession.self) private var session
+    let color: RGB
+    let palette: [RGB]
     @State private var open = false
+
+    static func == (a: Self, b: Self) -> Bool { a.color == b.color && a.palette == b.palette }
 
     var body: some View {
         Button { open = true } label: {
             Circle()
-                .fill(Color(session.settings.color))
-                .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                .fill(Color(color))
                 .overlay(Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.5))
-                .frame(width: 30, height: 30)
+                .frame(width: 32, height: 32)
+                .padding(7)
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .sensoryFeedback(.impact(weight: .light), trigger: open)
         .accessibilityLabel("Color palette")
         .popover(isPresented: $open, arrowEdge: .leading) {
-            PaletteColumn()
+            PaletteColumn(color: color, palette: palette)
                 .padding(12)
                 .environment(session)
                 .presentationCompactAdaptation(.popover)

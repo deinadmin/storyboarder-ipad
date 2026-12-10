@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// request for its folder, because a file grant doesn't cover the sibling `images/` folder.
 private struct ProjectImporter: ViewModifier {
     @Environment(ProjectLibrary.self) private var library
+    @Environment(AppActions.self) private var actions
     @Binding var isPresented: Bool
     var onOpen: (ProjectLibrary.Entry) -> Void
 
@@ -15,7 +16,7 @@ private struct ProjectImporter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fileImporter(isPresented: $isPresented, allowedContentTypes: [.folder, .storyboarder, .fountain]) { result in
+            .fileImporter(isPresented: $isPresented, allowedContentTypes: [.folder, .storyboarder] + UTType.screenplays) { result in
                 if case .success(let url) = result { handle(url) }
             }
             .background {
@@ -46,7 +47,15 @@ private struct ProjectImporter: ViewModifier {
             } message: {
                 Text(error ?? "")
             }
-            .onOpenURL { url in handle(url) }
+            // Opened from Files ("Open in Storyboarder", a tap on a .fountain or .storyboarder
+            // file): like desktop, it replaces the project in this window.
+            .onOpenURL { url in actions.withLibrary { handle(url) } }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard let url = urls.first(where: { ["fountain", "storyboarder"].contains($0.pathExtension.lowercased()) || $0.hasDirectoryPath })
+                else { return false }
+                handle(url)
+                return true
+            }
     }
 
     private func copy(_ script: URL) {

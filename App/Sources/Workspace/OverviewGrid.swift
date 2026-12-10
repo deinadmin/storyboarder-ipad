@@ -4,13 +4,17 @@ import StoryboardKit
 /// All boards on a dim stage, grouped into shots under sticky glass headers.
 struct OverviewGrid: View {
     @Environment(ProjectSession.self) private var session
-    /// Boards is the mode on screen; when it isn't, the cards gather under the flying board.
+    /// Boards is the mode on screen. When it isn't, the cards are faded out where they lie:
+    /// only the current board moves (it flies), the rest fade in and out in place.
     var active: Bool
     /// The current board is in flight, so its card waits empty for it to land.
     var flying: Bool
-    /// Where the cards gather (the other mode's board rect).
-    var focus: CGRect
     var frames: CardFrames
+
+    /// How the cards (and shot headers) fade as Boards comes in and goes.
+    static func fade(_ active: Bool) -> Animation {
+        active ? .easeOut(duration: 0.3) : .easeOut(duration: 0.16)
+    }
 
     struct ShotGroup: Identifiable {
         var id: Int { shot }
@@ -49,7 +53,9 @@ struct OverviewGrid: View {
                         Section {
                             ForEach(group.indices, id: \.self) { card($0) }
                         } header: {
-                            ShotHeader(group: group).opacity(active ? 1 : 0)
+                            ShotHeader(group: group)
+                                .opacity(active ? 1 : 0)
+                                .animation(Self.fade(active), value: active)
                         }
                     }
                 } else {
@@ -67,22 +73,13 @@ struct OverviewGrid: View {
     private func card(_ index: Int) -> some View {
         let board = session.boards[index]
         let isCurrent = index == session.currentIndex
-        let focus = focus, active = active
         let aspect = max(session.aspectRatio, 0.1)
         return OverviewCard(board: board, isCurrent: isCurrent, active: active, hidePicture: isCurrent && flying)
             .onTapGesture {
                 session.select(index)
                 session.mode = .draw
             }
-            // Gathered: every card stacks under the flying board, then fans out to the grid.
-            .visualEffect { content, proxy in
-                let f = proxy.frame(in: .named(BoardLayout.coordinateSpace))
-                return content
-                    .scaleEffect(active ? 1 : focus.width / max(f.width, 1), anchor: .top)
-                    .offset(x: active ? 0 : focus.midX - f.midX, y: active ? 0 : focus.minY - f.minY)
-            }
-            // The card's real layout slot, measured outside the gather effect: its picture sits
-            // at the top, full width, at the board's aspect.
+            // The card's layout slot: its picture sits at the top, full width, at the board's aspect.
             .background(
                 GeometryReader { g in
                     let f = g.frame(in: .named(BoardLayout.coordinateSpace))
@@ -130,21 +127,14 @@ private struct OverviewCard: View {
                 .clipShape(.rect(cornerRadius: 4))
                 .opacity(hidePicture ? 0 : 1)
                 .animation(nil, value: hidePicture)
-                // Lit from a plain shape behind the picture: while the cards gather and fan out
-                // every one of them rescales each frame, and a shadow on the image itself would
-                // mean an offscreen pass over each picture per frame.
+                // Lit from a plain shape behind the picture: a shadow on the image itself would
+                // mean an offscreen pass over every picture while the cards fade.
                 .background {
                     RoundedRectangle(cornerRadius: 4)
                         .fill(.white)
                         .shadow(color: .white.opacity(isCurrent ? 0.22 : 0.08), radius: isCurrent ? 34 : 20)
                         .opacity(hidePicture ? 0 : 1)
                         .animation(nil, value: hidePicture)
-                        // Gathered into one spot, every card's glow would pile up into one
-                        // bright bloom. So the glows go quickly as the cards gather, and come
-                        // back only once they have spread out.
-                        .opacity(active ? 1 : 0)
-                        .animation(active ? .easeOut(duration: 0.3).delay(0.15) : .easeOut(duration: 0.12),
-                                   value: active)
                 }
                 // The selection ring comes in as soon as Boards does, around the card the board
                 // is flying into, rather than waiting for it to land.
@@ -169,18 +159,17 @@ private struct OverviewCard: View {
                 }
             }
             .foregroundStyle(.primary)
-            .opacity(active ? 1 : 0)
-            .animation(.easeOut(duration: 0.12), value: active)
 
             if !board.dialogue.isEmpty || !board.action.isEmpty {
                 Text(board.dialogue.isEmpty ? board.action : board.dialogue)
                     .font(.system(size: 13, design: .serif).italic())
                     .foregroundStyle(Color.primary.opacity(0.7))
                     .lineLimit(2)
-                    .opacity(active ? 1 : 0)
-                    .animation(.easeOut(duration: 0.12), value: active)
             }
         }
+        // Every card fades where it lies; nothing but the flying board moves.
+        .opacity(active ? 1 : 0)
+        .animation(OverviewGrid.fade(active), value: active)
         .contentShape(.rect)
         .hoverEffect(.lift)
         .accessibilityElement(children: .combine)
@@ -188,19 +177,75 @@ private struct OverviewCard: View {
     }
 }
 
-/// Play mode — a darkened screening room. (Timed playback with audio arrives in M7.)
+/// Play mode — a darkened screening room with timed playback, board sound and a transport.
 struct ScreeningView: View {
     @Environment(ProjectSession.self) private var session
     var active: Bool
     var flying: Bool
+    /// Pulled away far enough: leave Play, flying the board from `CGRect` (where the finger let
+    /// go of it, in workspace coordinates) back to the canvas.
+    var close: (CGRect) -> Void = { _ in }
+    /// The icon briefly shown where a tap landed (previous / play-pause / next).
+    @State private var flash: TapFlash?
+    /// How far the board has been pulled, while a finger drags it (or after letting go far
+    /// enough, until the flight takes over from right there).
+    @State private var pull: CGSize = .zero
+    @State private var closing = false
+
+    struct TapFlash: Equatable {
+        var symbol: String
+        var zone: Int   // 0 left, 1 middle, 2 right
+        var id = UUID()
+    }
+
+    /// How far a pull must go (or be flung) to close Play.
+    private static let closeDistance: CGFloat = 140
+    private static let closeFling: CGFloat = 520
+
+    /// How far the board can be pulled at most, however far the finger goes.
+    private static let pullReach: CGFloat = 340
+
+    /// Friction: the board lags the finger from the start (8 pt for every 10) and slows more
+    /// and more the further it has been pulled, easing towards `pullReach` (keeping the direction).
+    static func withFriction(_ t: CGSize) -> CGSize {
+        let d = hypot(t.width, t.height)
+        guard d > 0 else { return .zero }
+        let eased = pullReach * (1 - exp(-0.8 * d / pullReach))
+        return CGSize(width: t.width * eased / d, height: t.height * eased / d)
+    }
+
+    /// 0 at rest, 1 as the board nears the end of its reach.
+    private func progress(_ pull: CGSize, in size: CGSize) -> CGFloat {
+        min(hypot(pull.width, pull.height) / (Self.pullReach * 0.9), 1)
+    }
+
+    /// The board's rect when pulled: following the finger and shrinking with distance.
+    private func pulledRect(_ rect: CGRect, pull: CGSize, in size: CGSize) -> CGRect {
+        let scale = 1 - 0.5 * progress(pull, in: size)
+        let w = rect.width * scale, h = rect.height * scale
+        return CGRect(x: rect.midX + pull.width - w / 2, y: rect.midY + pull.height - h / 2, width: w, height: h)
+    }
+
+    /// The transport and a margin round it: not a tap zone, nor a place to start pulling.
+    private func transportArea(in size: CGSize) -> CGRect {
+        CGRect(x: size.width / 2 - 400, y: size.height - 52 - 50, width: 800, height: 100)
+    }
 
     var body: some View {
         GeometryReader { geo in
             let rect = BoardLayout.screening(in: geo.size, aspect: session.aspectRatio)
+            let p = progress(pull, in: geo.size)
+            let pulled = pulledRect(rect, pull: pull, in: geo.size)
+            let origin = geo.frame(in: .named(BoardLayout.coordinateSpace)).origin
             ZStack {
-                Color.black.opacity(active ? 0.6 : 0).ignoresSafeArea()
+              // The room: its thirds are the tap zones. The transport sits beside it, not in
+              // it, so the scrub bar's drag never competes with these taps.
+              ZStack {
+                Color.black.opacity(active ? 0.6 * (1 - p) : 0).ignoresSafeArea()
                 if let board = session.currentBoard {
-                    BoardImage(board: board, maxPixel: 2048)
+                    // While scrubbing, a board only renders once the scrub rests on it.
+                    BoardImage(board: board, maxPixel: 2048,
+                               settle: session.screening.scrubbing ? .milliseconds(90) : .zero)
                         .frame(width: rect.width, height: rect.height)
                         // Lit the same way as the flying picture (a shape behind it, not the
                         // image itself), so the hand-over at landing matches to the pixel.
@@ -208,7 +253,9 @@ struct ScreeningView: View {
                             Rectangle().fill(.white)
                                 .shadow(color: .white.opacity(BoardShadow.screen.white), radius: BoardShadow.screen.radius)
                         }
-                        .position(x: rect.midX, y: rect.midY)
+                        // Pulled: it follows the finger, shrinking the further it goes.
+                        .scaleEffect(pulled.width / max(rect.width, 1))
+                        .position(x: pulled.midX, y: pulled.midY)
                         .opacity(flying ? 0 : 1)
                         .animation(nil, value: flying)
                     Text(board.dialogue)
@@ -217,12 +264,141 @@ struct ScreeningView: View {
                         .multilineTextAlignment(.center)
                         .frame(width: rect.width)
                         .position(x: rect.midX, y: rect.maxY + 64)
-                        .opacity(active ? 1 : 0)
+                        .opacity(active ? 1 - min(p * 3, 1) : 0)
                         .contentTransition(.opacity)
                 }
+                if let flash {
+                    TapFlashIcon(symbol: flash.symbol)
+                        .position(x: geo.size.width * (CGFloat(flash.zone) * 2 + 1) / 6, y: rect.midY)
+                        .transition(.opacity)
+                        .id(flash.id)
+                        .allowsHitTesting(false)
+                }
+              }
+              .contentShape(.rect)
+              // Drag the board away to close Play (like dismissing a photo).
+              .gesture(
+                DragGesture(minimumDistance: 14)
+                    .onChanged { value in
+                        guard active, !closing, !transportArea(in: geo.size).contains(value.startLocation) else { return }
+                        var t = Transaction(); t.disablesAnimations = true
+                        withTransaction(t) { pull = Self.withFriction(value.translation) }
+                    }
+                    .onEnded { value in
+                        guard active, !closing, pull != .zero else { return }
+                        let flung = hypot(value.predictedEndTranslation.width, value.predictedEndTranslation.height)
+                        let dragged = hypot(value.translation.width, value.translation.height)
+                        if dragged > Self.closeDistance || flung > Self.closeFling {
+                            // Stay where the finger let go; the flight to the canvas starts there.
+                            closing = true
+                            close(pulledRect(rect, pull: pull, in: geo.size).offsetBy(dx: origin.x, dy: origin.y))
+                        } else {
+                            withAnimation(.snappy(duration: 0.3)) { pull = .zero }
+                        }
+                    }
+              )
+              // Thirds of the room: left steps back a board, right forward, middle plays/pauses.
+              .onTapGesture { location in
+                  // The transport (and a margin round it) is not a tap zone: a touch meant for
+                  // its scrub bar must never also step or pause the room.
+                  guard !active || !transportArea(in: geo.size).contains(location) else { return }
+                  tapped(at: location.x, width: geo.size.width)
+              }
+                ScreeningTransport()
+                    .frame(maxWidth: 760)
+                    .position(x: geo.size.width / 2, y: geo.size.height - 52)
+                    .opacity(active && !flying ? 1 - min(p * 2.5, 1) : 0)
+                    .allowsHitTesting(pull == .zero)
+                    .animation(.easeOut(duration: 0.2), value: active)
             }
         }
-        .contentShape(.rect)
-        .onTapGesture { session.mode = .draw }
+        // Playing on, the next boards are rendered ahead so each cut lands on a sharp picture.
+        .onChange(of: session.currentIndex) { _, index in
+            guard session.screening.isPlaying else { return }
+            let upcoming = session.boards.dropFirst(index + 1).prefix(2)
+            Task { for board in upcoming { _ = await session.preview(for: board, maxPixel: 2048) } }
+        }
+    }
+
+    private func tapped(at x: CGFloat, width: CGFloat) {
+        let zone = x < width / 3 ? 0 : (x > width * 2 / 3 ? 2 : 1)
+        let symbol: String
+        switch zone {
+        case 0:
+            guard session.currentIndex > 0 else { return }
+            withAnimation(nil) { session.step(-1) }
+            symbol = "backward.end.fill"
+        case 2:
+            guard session.currentIndex < session.boards.count - 1 else { return }
+            withAnimation(nil) { session.step(1) }
+            symbol = "forward.end.fill"
+        default:
+            session.screening.toggle()
+            symbol = session.screening.isPlaying ? "play.fill" : "pause.fill"
+        }
+        let shown = TapFlash(symbol: symbol, zone: zone)
+        flash = shown
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            if flash?.id == shown.id { withAnimation(.easeOut(duration: 0.3)) { flash = nil } }
+        }
+    }
+}
+
+/// The glass circle shown where a Play-mode tap landed. It grows in place from its own center
+/// (scaled before it is positioned), then the room fades it out.
+private struct TapFlashIcon: View {
+    var symbol: String
+    @State private var shown = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 32, weight: .semibold))
+            .foregroundStyle(.white)
+            // The symbol carries its own soft shadow so it reads on white boards through the clear glass.
+            .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+            .frame(width: 84, height: 84)
+            .glassEffect(.clear.tint(.black.opacity(0.32)), in: .circle)
+            .environment(\.colorScheme, .dark)
+            .scaleEffect(shown ? 1 : 0.6, anchor: .center)
+            .opacity(shown ? 1 : 0)
+            .onAppear { withAnimation(.snappy(duration: 0.22)) { shown = true } }
+    }
+}
+
+/// Behind the top bar in Boards: a blur that builds towards the top edge and a wash of the
+/// room's own color, so the title and the controls stay readable over boards scrolled under them.
+/// It ends where the first row of cards rests, so cards at rest are never blurred.
+struct BoardsTopScrim: View {
+    /// From the top of the screen (status bar included) to where the first row rests.
+    var height: CGFloat = 116
+    @Environment(\.colorScheme) private var scheme
+
+    /// How far down each blur layer reaches, as a fraction of `height`. Every layer blurs what
+    /// the ones below it already blurred, so the blur deepens with each one towards the top.
+    private static let reaches: [Double] = [1, 0.82, 0.64]
+
+    var body: some View {
+        let wash = scheme == .dark ? Theme.stage : Theme.paper
+        ZStack {
+            ForEach(Self.reaches, id: \.self) { reach in
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                                 .init(color: .black, location: max(reach - 0.3, 0)),
+                                                 .init(color: .clear, location: reach)],
+                                         startPoint: .top, endPoint: .bottom))
+            }
+            // Strong down past the title's second line, then gone by the first row of cards.
+            LinearGradient(stops: [.init(color: wash.opacity(scheme == .dark ? 0.78 : 0.82), location: 0),
+                                   .init(color: wash.opacity(scheme == .dark ? 0.66 : 0.7), location: 0.62),
+                                   .init(color: wash.opacity(0), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .frame(height: height)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

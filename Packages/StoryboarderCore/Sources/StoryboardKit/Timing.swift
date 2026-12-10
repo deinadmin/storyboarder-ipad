@@ -80,6 +80,8 @@ public enum Filenames {
     public static func thumbnail(boardURL: String) -> String { replacingPNG(boardURL, with: "-thumbnail.png") }
     public static func posterframe(boardURL: String) -> String { replacingPNG(boardURL, with: "-posterframe.jpg") }
     public static func link(boardURL: String) -> String { replacingPNG(boardURL, with: ".psd") }
+    public static func layerThumbnail(boardURL: String, _ key: LayerKey) -> String { replacingPNG(boardURL, with: "-\(key.rawValue)-thumbnail.jpg") }
+    public static func cameraPlot(boardURL: String) -> String { replacingPNG(boardURL, with: "-camera-plot.png") }
 
     public static func export(index: Int, basename: String) -> String {
         "\(basename)-board-" + String(format: "%05d", index + 1) + ".png"

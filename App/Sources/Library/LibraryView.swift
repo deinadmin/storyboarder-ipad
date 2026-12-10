@@ -4,15 +4,17 @@ import StoryboardKit
 /// The lobby: projects as lit film frames in a dark screening room.
 struct LibraryView: View {
     @Environment(ProjectLibrary.self) private var library
+    @Environment(AppActions.self) private var actions
     var namespace: Namespace.ID
     var open: (ProjectLibrary.Entry) -> Void
 
-    @State private var showNew = false
-    @State private var showImporter = false
     @State private var pendingDelete: ProjectLibrary.Entry?
+    /// The New Project page zooms out of its button.
+    static let newProjectSource = "new-project"
     @State private var focusTint: Color = Theme.tally
 
     var body: some View {
+        @Bindable var actions = actions
         ZStack {
             RoomBackground(dim: RoomLevel.library, tint: focusTint)
             ScrollView {
@@ -39,13 +41,17 @@ struct LibraryView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { await library.refresh() }
         .refreshable { await library.refresh() }
-        .sheet(isPresented: $showNew) {
-            NewProjectSheet { entry in
-                showNew = false
-                Task { try? await Task.sleep(for: .milliseconds(350)); open(entry) }
+        .fullScreenCover(isPresented: $actions.showNewProject) {
+            NewProjectSheet(openScript: {
+                actions.showNewProject = false
+                Task { try? await Task.sleep(for: .milliseconds(550)); actions.showOpen = true }
+            }) { entry in
+                actions.showNewProject = false
+                Task { try? await Task.sleep(for: .milliseconds(550)); open(entry) }
             }
+            .navigationTransition(.zoom(sourceID: Self.newProjectSource, in: namespace))
         }
-        .projectImporter(isPresented: $showImporter, onOpen: open)
+        .projectImporter(isPresented: $actions.showOpen, onOpen: open)
         .confirmationDialog(deleteTitle, isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             if let entry = pendingDelete {
                 Button(entry.isExternal ? "Remove from Library" : "Delete Project", role: .destructive) { library.delete(entry) }
@@ -71,18 +77,17 @@ struct LibraryView: View {
                 Spacer()
                 GlassEffectContainer(spacing: 12) {
                     HStack(spacing: 12) {
-                        Button { showImporter = true } label: {
+                        Button { actions.showOpen = true } label: {
                             Label("Open", systemImage: "folder")
                                 .padding(.horizontal, 6)
                         }
                         .buttonStyle(.glass)
-                        .keyboardShortcut("o")
-                        Button { showNew = true } label: {
+                        Button { actions.showNewProject = true } label: {
                             Label("New Project", systemImage: "plus")
                                 .padding(.horizontal, 6)
                         }
                         .buttonStyle(.glassProminent)
-                        .keyboardShortcut("n")
+                        .matchedTransitionSource(id: Self.newProjectSource, in: namespace)
                     }
                     .controlSize(.large)
                 }
@@ -102,7 +107,8 @@ struct LibraryView: View {
                 .symbolEffect(.breathe)
             Text("Every film starts with a first frame.")
                 .font(Theme.title(26))
-            Text("Create a project, or open a Storyboarder folder from Files.")
+            Text("Create a project, open a Storyboarder project from Files, or open a Fountain screenplay to storyboard it scene by scene.")
+                .multilineTextAlignment(.center)
                 .foregroundStyle(Color.primary.opacity(0.55))
         }
         .foregroundStyle(.primary)

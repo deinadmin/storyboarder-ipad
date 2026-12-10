@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import StoryboardKit
 
 /// Loads a project, then hands it to the workspace. The room starts dark (matching the library)
@@ -8,7 +9,35 @@ struct ProjectWorkspace: View {
     @State private var session: ProjectSession?
     @State private var script: ScriptSession?
     @State private var error: String?
+    @State private var addScriptError: String?
     @Environment(\.dismiss) private var dismiss
+
+    /// The storyboard on screen: the open scene's, or the project's own.
+    private var activeSession: ProjectSession? { script?.scene ?? session }
+
+    /// Add Script…: turns this boards project into a script project, its boards becoming the
+    /// first scene's storyboard, then reopens it as one.
+    private func addScript(_ text: String) async {
+        guard let session else { return }
+        guard Fountain.containsSceneHeadings(text) else {
+            addScriptError = "Could not find any scenes in this Fountain script. Scene headings start with INT. or EXT."
+            return
+        }
+        await session.saveForMove()
+        let folder = session.store.folderURL
+        do {
+            let project = try await Task.detached(priority: .userInitiated) { try ScriptProject.adopt(folder: folder, script: text) }.value
+            let opened = try await ScriptSession.open(scriptURL: project.scriptURL)
+            withAnimation(.easeInOut(duration: 0.35)) {
+                self.session = nil
+                script = opened
+            }
+            opened.startWatching()
+        } catch {
+            addScriptError = error.localizedDescription
+        }
+    }
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -40,11 +69,63 @@ struct ProjectWorkspace: View {
             }
         }
         .animation(.easeInOut(duration: 0.35), value: script?.scene?.store.sceneURL)
+        // Desktop's notice when it writes scene IDs into a script, word for word in spirit.
+        .alert("We added scene IDs to your Fountain script.", isPresented: Binding(
+            get: { script?.addedSceneIDs == true }, set: { if !$0 { script?.addedSceneIDs = false } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Scene IDs are what Storyboarder uses to keep each scene’s storyboards in the right place. If you have your script open in an editor, reload it there. Change the script around as much as you like, but please don’t change the scene IDs.")
+        }
+        .alert("Script", isPresented: Binding(
+            get: { script?.lastError != nil }, set: { if !$0 { script?.lastError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(script?.lastError ?? "")
+        }
+        .alert("Script Updated", isPresented: Binding(
+            get: { script?.updateSummary != nil }, set: { if !$0 { script?.updateSummary = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(script?.updateSummary ?? "")
+        }
+        .alert("Couldn’t Add the Script", isPresented: Binding(
+            get: { addScriptError != nil }, set: { if !$0 { addScriptError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(addScriptError ?? "")
+        }
+        .fileImporter(isPresented: Binding(
+            get: { activeSession?.scriptImportRequested == true },
+            set: { if !$0 { activeSession?.scriptImportRequested = false } }),
+            allowedContentTypes: UTType.screenplays) { result in
+            guard case .success(let url) = result else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                if let script { script.lastError = "Could not read “\(url.lastPathComponent)”." } else { addScriptError = "Could not read “\(url.lastPathComponent)”." }
+                return
+            }
+            if let script { script.updateScript(with: text) } else { Task { await addScript(text) } }
+        }
+        .background {
+            // Separate host view: one view can only carry one working fileImporter.
+            Color.clear.fileImporter(isPresented: Binding(
+                get: { activeSession?.audioImportRequested == true },
+                set: { if !$0 { activeSession?.audioImportRequested = false } }),
+                allowedContentTypes: BoardAudioSection.types) { result in
+                if case .success(let url) = result, let s = activeSession { Task { await s.addAudioFile(url) } }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { script?.reload(force: false) }
+        }
+        .onDisappear { script?.stopWatching() }
         .toolbar(.hidden, for: .navigationBar)
         .task {
             do {
                 if let info = entry.script {
                     script = try await ScriptSession.open(scriptURL: info.scriptURL)
+                    script?.startWatching()
                 } else {
                     session = try await ProjectSession.open(entry)
                 }
@@ -112,6 +193,7 @@ struct WorkspaceView: View {
     @Environment(ProjectSession.self) private var session
     @Environment(ScriptSession.self) private var script: ScriptSession?
     var startLit = false
+    @Environment(AppActions.self) private var actions
     @State private var lit = false
     /// The device's own appearance. Leaving Play hands the window this explicitly rather than
     /// clearing the override: a cleared override reads as light for a moment before iOS
@@ -129,11 +211,12 @@ struct WorkspaceView: View {
     /// The mode being flown to, from the moment it starts mounting: its own picture stays
     /// hidden until the flying one lands, so it never shows at full size first.
     @State private var arriving: WorkspaceMode?
-    @State private var focus: CGRect = .zero
     @State private var size: CGSize = .zero
     @State private var flightTask: Task<Void, Never>?
     @State private var cardFrames = CardFrames()
     @State private var flightID = 0
+    /// Play was closed by pulling the board away: the flight back starts where it was let go.
+    @State private var pulledFrom: CGRect?
 
     private var dim: Double { lit ? shown.roomLevel : RoomLevel.library }
     private func hidden(_ mode: WorkspaceMode) -> Bool { flight != nil || arriving == mode }
@@ -151,11 +234,19 @@ struct WorkspaceView: View {
                     .opacity(opacity(.draw))
             }
             if mounted.contains(.overview) {
-                OverviewGrid(active: shown == .overview, flying: hidden(.overview), focus: focus, frames: cardFrames)
+                OverviewGrid(active: shown == .overview, flying: hidden(.overview), frames: cardFrames)
                     .opacity(opacity(.overview))
             }
+            if shown == .overview {
+                // Keeps the title readable over boards scrolled under the top bar.
+                BoardsTopScrim()
+                    .transition(.opacity.animation(.easeInOut(duration: 0.3)))
+            }
             if mounted.contains(.screening) {
-                ScreeningView(active: shown == .screening, flying: hidden(.screening))
+                ScreeningView(active: shown == .screening, flying: hidden(.screening)) { from in
+                    pulledFrom = from
+                    session.mode = .draw
+                }
                     .opacity(opacity(.screening))
             }
 
@@ -171,7 +262,7 @@ struct WorkspaceView: View {
         .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
         .overlay(alignment: .top) {
             if shown != .screening {
-                WorkspaceTopBar(dim: dim)
+                WorkspaceTopBar(dim: dim, mode: shown)
                     .transition(SlideOff(edge: .top))
             }
         }
@@ -186,47 +277,58 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
             systemScheme = Self.deviceScheme      // appearance toggled in Control Center or Settings
         }
-        .onChange(of: session.mode) { old, new in fly(to: new) }
+        .onChange(of: session.mode) { old, new in
+            fly(to: new)
+            focused = true        // keep keys (space, arrows) with the workspace across mode switches
+        }
+        .modifier(ImportPresenter(session: session))
+        .fullScreenCover(isPresented: Binding(get: { session.pdfExportRequested }, set: { session.pdfExportRequested = $0 }),
+                         onDismiss: { focused = true }) {
+            PDFExportView(session: session, script: script) { session.pdfExportRequested = false }
+        }
+        .modifier(ShotGeneratorPresenter(session: session, closed: { focused = true }))
         .animation(Theme.lights, value: lit)
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onKeyPress(.upArrow, phases: .down) { press in
-            guard !session.editingText, press.modifiers.contains(.command), let script else { return .ignored }
-            script.step(-1); return .handled
-        }
-        .onKeyPress(.downArrow, phases: .down) { press in
-            guard !session.editingText, press.modifiers.contains(.command), let script else { return .ignored }
-            script.step(1); return .handled
-        }
+        // Most keys are menu bar key commands (StoryboarderCommands). Bare arrows and space are kept
+        // by iPadOS for its own keyboard navigation and never reach a menu item, so they're handled here.
         .onKeyPress(.leftArrow, phases: .down) { press in
-            guard !session.editingText else { return .ignored }
-            if press.modifiers.contains(.option) { session.moveCurrent(by: -1) } else { withAnimation(Theme.snap) { session.step(-1) } }
-            return .handled
+            guard !session.editingText, press.modifiers.isEmpty else { return .ignored }
+            withAnimation(Theme.snap) { session.step(-1) }; return .handled
         }
         .onKeyPress(.rightArrow, phases: .down) { press in
-            guard !session.editingText else { return .ignored }
-            if press.modifiers.contains(.option) { session.moveCurrent(by: 1) } else { withAnimation(Theme.snap) { session.step(1) } }
-            return .handled
-        }
-        .onKeyPress(characters: ["N"]) { _ in
-            guard !session.editingText else { return .ignored }
-            session.newBoard(before: true); return .handled
+            guard !session.editingText, press.modifiers.isEmpty else { return .ignored }
+            withAnimation(Theme.snap) { session.step(1) }; return .handled
         }
         .onKeyPress(.space) {
             guard !session.editingText else { return .ignored }
-            session.toggleScreening(); return .handled
+            session.togglePlayback(); return .handled
         }
         .onKeyPress(.escape) {
+            // Desktop: Escape stops all board audio.
+            if session.sounds.isPlayingAnything { session.sounds.stopAll() }
             guard session.mode != .draw else { return .ignored }
             session.mode = .draw
             return .handled
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { Task { await session.save() } }
+            if phase != .active {
+                session.screening.stop()
+                session.recorder.cancel()
+                Task { await session.save() }
+            }
+            else { actions.attach(session, script: script) }     // the window in front drives the menu bar
         }
-        .onDisappear { Task { await session.save() } }
+        .onDisappear {
+            session.screening.stop()
+            session.sounds.stopAll()
+            session.recorder.cancel()
+            actions.detach(session)
+            Task { await session.save() }
+        }
         .onAppear {
+            actions.attach(session, script: script)
             shown = session.mode
             mounted = [session.mode]
             focused = true
@@ -256,10 +358,10 @@ extension WorkspaceView {
 
     private func radius(_ mode: WorkspaceMode) -> CGFloat { mode == .overview ? 4 : 0 }
 
-    /// The shadow each mode's own picture wears (the live canvas has none).
+    /// The shadow each mode's own picture wears (in Draw, the same as the live canvas’s own).
     private func shadow(_ mode: WorkspaceMode) -> BoardShadow {
         switch mode {
-        case .draw: .none
+        case .draw: .sheet
         case .overview: .card
         case .screening: .screen
         }
@@ -267,13 +369,16 @@ extension WorkspaceView {
 
     /// Moves from the shown mode to `new` by flying the current board from its place in one to
     /// its place in the other: Draw's big frame shrinks into its card in Boards, and grows to the
-    /// letterboxed player in Play. Chrome slides; nothing crossfades.
+    /// letterboxed player in Play. In Boards the other cards fade in and out where they lie;
+    /// chrome slides.
     func fly(to new: WorkspaceMode) {
         flightTask?.cancel()
         flightID += 1
         if flight != nil || arriving != nil { flight = nil; arriving = nil; mounted = [shown] }   // interrupted: settle where it was heading
         guard new != shown else { return }
         let old = shown
+        let pulled = old == .screening ? pulledFrom : nil
+        pulledFrom = nil
         guard let board = session.currentBoard, size != .zero else {
             shown = new; mounted = [new]
             return
@@ -282,9 +387,6 @@ extension WorkspaceView {
         flightTask = Task { @MainActor in
             await session.flushLivePreview()
             guard !Task.isCancelled else { return }
-            // Boards gather their cards where the other mode's board sits.
-            if new == .overview { focus = rect(for: old, board: board) }
-            else if old == .overview { focus = rect(for: new, board: board) }
             // Frames left from an earlier visit to Boards are stale (other scroll, other board).
             if new == .overview { cardFrames.value = [:] }
             instant { arriving = new; mounted.insert(new) }
@@ -297,7 +399,7 @@ extension WorkspaceView {
                 if new != .overview || cardFrames.value[board.uid] != nil { break }
             }
             guard !Task.isCancelled else { return }
-            let spec = FlightSpec(id: id, from: rect(for: old, board: board), to: rect(for: new, board: board),
+            let spec = FlightSpec(id: id, from: pulled ?? rect(for: old, board: board), to: rect(for: new, board: board),
                                   fromRadius: radius(old), toRadius: radius(new),
                                   fromShadow: shadow(old), toShadow: shadow(new))
             instant { flight = spec }
@@ -316,8 +418,51 @@ extension WorkspaceView {
     }
 }
 
-extension ProjectSession {
-    func toggleScreening() {
-        mode = mode == .screening ? .draw : .screening
+/// Presents the Shot Generator full screen while the session has one open. The cover comes up
+/// at once; the 3D view (a second or so of RealityKit set-up) is built behind a spinner.
+struct ShotGeneratorPresenter: ViewModifier {
+    let session: ProjectSession
+    var closed: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            // The workspace is hidden under the cover; don't keep animating its background.
+            .environment(\.ambientPaused, session.shotGeneratorBoard != nil)
+            .fullScreenCover(isPresented: Binding(get: { session.shotGeneratorBoard != nil },
+                                                  set: { if !$0 { session.shotGeneratorBoard = nil } }),
+                             onDismiss: {
+                                 session.shotGenerator?.viewport.tearDown()
+                                 session.shotGenerator = nil
+                                 closed()
+                             }) {
+                ShotGeneratorLoader(session: session)
+            }
+    }
+}
+
+private struct ShotGeneratorLoader: View {
+    let session: ProjectSession
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let model = session.shotGenerator {
+            ShotGeneratorView(model: model)
+                .transition(.opacity)
+        } else {
+            ZStack {
+                (scheme == .dark ? Color(white: 0.09) : Color(white: 0.93)).ignoresSafeArea()
+                VStack(spacing: 14) {
+                    ProgressView().controlSize(.large)
+                    Text("Setting the stage…").font(Theme.mono(12)).foregroundStyle(.secondary)
+                }
+            }
+            .task {
+                // Let the cover finish presenting before RealityKit takes the main thread.
+                try? await Task.sleep(for: .milliseconds(450))
+                guard let uid = session.shotGeneratorBoard, session.shotGenerator == nil else { return }
+                let model = ShotGeneratorModel(session: session, boardUID: uid)
+                withAnimation(.easeOut(duration: 0.25)) { session.shotGenerator = model }
+            }
+        }
     }
 }

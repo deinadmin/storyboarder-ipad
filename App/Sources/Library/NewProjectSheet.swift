@@ -1,81 +1,116 @@
 import SwiftUI
 import StoryboardKit
 
-/// Name a project and pick its frame. The frame preview morphs as you choose an aspect ratio.
+/// Name a project and pick its frame: a full-screen page that zooms out of the New Project
+/// button, laid out like the screenplay setup page. The frame preview morphs with the ratio.
 struct NewProjectSheet: View {
     @Environment(ProjectLibrary.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    /// Desktop starts a screenplay project by opening the script itself; offered here too.
+    var openScript: () -> Void
     var created: (ProjectLibrary.Entry) -> Void
 
     @State private var name = ""
     @State private var ratio = 16.0 / 9.0
     @State private var error: String?
+    @State private var working = false
     @FocusState private var nameFocused: Bool
 
     var body: some View {
-        VStack(spacing: 28) {
-            HStack {
-                Button("Cancel") { dismiss() }
-                Spacer()
-                Text("New Project").font(Theme.title(22))
-                Spacer()
-                Button("Create") { create() }
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut(.defaultAction)
+        ZStack {
+            RoomBackground(dim: RoomLevel.library)
+            ScrollView {
+                content
+                    .frame(maxWidth: 900)
+                    .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(.center)
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .sensoryFeedback(.selection, trigger: ratio)
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("NEW PROJECT").font(Theme.mono(11, weight: .semibold)).tracking(2).opacity(0.5)
+                TextField("Untitled", text: $name)
+                    .font(Theme.title(40))
+                    .focused($nameFocused)
+                    .submitLabel(.done)
+                    .onSubmit(create)
+                Text("\(ratioLabel(ratio)) frame · one storyboard, no script")
+                    .font(Theme.mono(13)).opacity(0.6)
+                    .contentTransition(.numericText())
             }
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
-                    .overlay {
-                        Text(name.isEmpty ? "Untitled" : name)
-                            .font(Theme.title(24))
-                            .foregroundStyle(.black.opacity(0.18))
-                            .lineLimit(1)
-                            .padding()
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        Text(ratioLabel(ratio))
-                            .font(Theme.mono(11, weight: .semibold))
-                            .foregroundStyle(.black.opacity(0.35))
-                            .padding(10)
-                            .contentTransition(.numericText())
-                    }
-                    .aspectRatio(ratio, contentMode: .fit)
-            }
-            .frame(height: 230)
-            .frame(maxWidth: .infinity)
+            preview
 
-            TextField("Title", text: $name)
-                .font(Theme.title(20))
-                .multilineTextAlignment(.center)
-                .padding(.vertical, 12)
-                .glassEffect(.regular, in: .capsule)
-                .focused($nameFocused)
-                .submitLabel(.done)
-                .onSubmit(create)
-
-            AspectPicker(ratio: $ratio)
+            Text("Choose a frame for your storyboards").font(Theme.title(20))
+            AspectPicker(ratio: $ratio, onDark: scheme == .dark)
 
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
-        }
-        .padding(28)
-        .presentationDetents([.height(560)])
-        .presentationBackground(Theme.paper)
-        .foregroundStyle(Theme.ink)
-        .sensoryFeedback(.selection, trigger: ratio)
 
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(action: openScript) {
+                    Label("Storyboard a Screenplay…", systemImage: "text.page")
+                }
+                .buttonStyle(.glass)
+                Button(action: create) {
+                    Label("Create Project", systemImage: "plus").padding(.horizontal, 8)
+                }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(working)
+            }
+            .controlSize(.large)
+        }
+        .foregroundStyle(.primary)
+        .padding(44)
+    }
+
+    /// The first board, as it will look: a lit frame sized like the setup page's scene cards row.
+    private var preview: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(.white)
+            .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.18), radius: 18, y: 10)
+            .overlay {
+                Text(name.isEmpty ? "Untitled" : name)
+                    .font(Theme.title(24))
+                    .foregroundStyle(.black.opacity(0.18))
+                    .lineLimit(1)
+                    .padding()
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Text(ratioLabel(ratio))
+                    .font(Theme.mono(11, weight: .semibold))
+                    .foregroundStyle(.black.opacity(0.35))
+                    .padding(10)
+                    .contentTransition(.numericText())
+            }
+            .aspectRatio(ratio, contentMode: .fit)
+            .frame(height: 230)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func create() {
+        guard !working else { return }
+        working = true
         do {
             let entry = try library.create(name: name, aspectRatio: ratio)
             created(entry)
         } catch {
             self.error = error.localizedDescription
+            working = false
         }
     }
 }

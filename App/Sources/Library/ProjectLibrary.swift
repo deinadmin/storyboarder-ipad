@@ -4,7 +4,14 @@ import UniformTypeIdentifiers
 
 extension UTType {
     static let storyboarder = UTType(importedAs: "com.wonderunit.storyboarder")
-    static let fountain = UTType(filenameExtension: "fountain", conformingTo: .plainText) ?? .plainText
+    static let fountain = UTType(importedAs: "com.quote-unquote.fountain", conformingTo: .plainText)
+    /// Every type a `.fountain` file might carry: ours, plus whatever another installed
+    /// screenwriting app declared for the extension.
+    static var screenplays: [UTType] {
+        var types = [UTType.fountain]
+        if let other = UTType(filenameExtension: "fountain"), other != .fountain { types.append(other) }
+        return types
+    }
 }
 
 /// Every project the app knows about: folders in the app's Documents (visible in Files as
@@ -143,6 +150,11 @@ final class ProjectLibrary {
         // Screenplays: a .fountain file needs its folder (for storyboards/), unless it gets copied in.
         if url.pathExtension.lowercased() == "fountain" {
             let folder = url.deletingLastPathComponent()
+            if folder.standardizedFileURL == Self.documentsURL.standardizedFileURL {
+                // A loose script at the top of Storyboarder's folder: give it a project folder of
+                // its own, so its storyboards/ don't land among everything else.
+                do { return .added(try importScript(url)) } catch { return .failed(error.localizedDescription) }
+            }
             if folder.path.hasPrefix(Self.documentsURL.path) { return .added(folder) }
             return .needsFolderAccess(folder, script: url)
         }

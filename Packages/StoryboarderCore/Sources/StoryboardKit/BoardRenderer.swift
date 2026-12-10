@@ -59,3 +59,46 @@ public enum BoardRenderer {
         return (Double(pixel[0]) / 255, Double(pixel[1]) / 255, Double(pixel[2]) / 255)
     }
 }
+
+extension BoardRenderer {
+    /// Files desktop Storyboarder expects for every board and reports as missing when it opens
+    /// a scene (`verifyScene`): each layer PNG the board lists, `-thumbnail.png` and
+    /// `-posterframe.jpg`. Desktop writes the last two as soon as it creates a board; boards made
+    /// here that were never drawn on don't have them yet. Returns what to write so that none is
+    /// missing: blank layers, and a thumbnail and posterframe flattened from the saved layers
+    /// (plain white for an empty board). `pending` names files about to be written anyway.
+    public static func missingDesktopFiles(file: ProjectFile, store: ProjectStore, pending: Set<String> = []) -> [ProjectStore.ImageWrite] {
+        let canvas = Geometry.canvasSize(aspectRatio: file.aspectRatio)
+        let thumb = Geometry.thumbnailSize(aspectRatio: file.aspectRatio)
+        var writes: [ProjectStore.ImageWrite] = []
+        var blankLayer: Data?
+        for board in file.boards {
+            let missing = { (name: String) in !pending.contains(name) && !store.exists(name) }
+            for ref in board.layers.values where missing(ref.url) {
+                if blankLayer == nil, let ctx = makeContext(width: canvas.width, height: canvas.height), let img = ctx.makeImage() {
+                    blankLayer = ImageDecoding.pngData(img)
+                }
+                if let blankLayer { writes.append(.init(filename: ref.url, data: blankLayer)) }
+            }
+            let poster = Filenames.posterframe(boardURL: board.url)
+            let thumbnail = Filenames.thumbnail(boardURL: board.url)
+            let needPoster = missing(poster), needThumb = missing(thumbnail)
+            guard needPoster || needThumb,
+                  let flat = flatten(board: board, store: store, aspectRatio: file.aspectRatio) else { continue }
+            if needPoster, let jpg = ImageDecoding.jpegData(flat, quality: 0.86) {
+                writes.append(.init(filename: poster, data: jpg))
+            }
+            if needThumb, let small = scaled(flat, width: thumb.width, height: thumb.height), let png = ImageDecoding.pngData(small) {
+                writes.append(.init(filename: thumbnail, data: png))
+            }
+        }
+        return writes
+    }
+
+    private static func scaled(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard let ctx = makeContext(width: width, height: height) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
+    }
+}

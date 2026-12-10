@@ -328,6 +328,10 @@ public final class CanvasEngine {
 
     // MARK: Compositing
 
+    /// How dark the sheet's drop shadow is. The workspace matches it on the flying board, so
+    /// the shadow fades in with the flight instead of popping in when the canvas takes over.
+    public static let sheetShadow: Float = 0.07
+
     /// Draws the current board. `canvasToClip` maps working canvas px to clip space.
     func encodeDisplay(_ enc: any MTLRenderCommandEncoder, canvasToClip: simd_float3x3, pixelsPerCanvasPixel: Float) {
         var uniforms = CanvasUniforms(canvasToClip: canvasToClip,
@@ -342,7 +346,7 @@ public final class CanvasEngine {
         // Sheet shadow, then the paper.
         let blur = 34 / max(pixelsPerCanvasPixel, 0.05)
         enc.setRenderPipelineState(gpu.shadow)
-        var shadowParams = SIMD2<Float>(blur, 0.22)
+        var shadowParams = SIMD2<Float>(blur, Self.sheetShadow)
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<CanvasUniforms>.stride, index: 0)
         enc.setFragmentBytes(&shadowParams, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         quad(outset: blur * 2)

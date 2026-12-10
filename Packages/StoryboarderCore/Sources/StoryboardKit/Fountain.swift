@@ -156,6 +156,75 @@ public enum Fountain {
         return (lines.joined(separator: "\n"), added)
     }
 
+    /// What changed when a new version of a script replaced the old one.
+    public struct SceneIDMerge: Sendable, Equatable {
+        /// Scenes that still carry their scene ID.
+        public var kept: Int
+        /// Scenes without an ID, matched to an earlier scene by their heading.
+        public var matched: Int
+        /// Scenes that are new to the script.
+        public var added: Int
+        /// Earlier scenes that are no longer in the script. Their storyboards stay on disk.
+        public var removed: Int
+    }
+
+    /// Whether a script has any scene headings (INT., EXT., …) at all.
+    public static func containsSceneHeadings(_ script: String) -> Bool { !sceneHeadings(script).isEmpty }
+
+    /// A scene heading in a script: its line, its heading text normalized for matching, and its
+    /// scene number (`3-K7Q2X`) if it has one.
+    static func sceneHeadings(_ script: String) -> [(line: Int, key: String, id: String?)] {
+        var result: [(Int, String, String?)] = []
+        for (i, line) in script.components(separatedBy: "\n").enumerated() {
+            guard let m = first(sceneHeading, line) else { continue }
+            var text = group(m, 1, line) ?? group(m, 2, line) ?? ""
+            if text.hasSuffix("\r") { text.removeLast() }
+            guard !text.hasSuffix("  ") else { continue }
+            var id: String?
+            if let n = first(sceneNumber, text) {
+                id = group(n, 2, text)
+                text = replace(sceneNumber, in: text, with: "")
+            }
+            let key = text.uppercased()
+                .replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "_", with: "")
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            result.append((i, key, id))
+        }
+        return result
+    }
+
+    /// Gives a new version of a script the scene IDs of the old one, so every scene keeps its
+    /// storyboards. Headings that already carry an ID keep it. A heading without one takes the ID
+    /// of the next unclaimed earlier scene with the same heading, in script order (a script
+    /// re-exported from an editor that dropped the IDs). Everything else gets a new ID.
+    public static func mergeSceneIDs(_ script: String, previous: String,
+                                     uid: () -> String = { UID.make() }) -> (script: String, merge: SceneIDMerge) {
+        let oldHeads = sceneHeadings(previous).filter { $0.id != nil }
+        let oldIDs = Set(oldHeads.compactMap(\.id))
+        let newHeads = sceneHeadings(script)
+        let claimed = Set(newHeads.compactMap(\.id))
+        var pool = oldHeads.filter { !claimed.contains($0.id!) }
+        var lines = script.components(separatedBy: "\n")
+        var kept = 0, matched = 0
+        for h in newHeads {
+            if let id = h.id {
+                if oldIDs.contains(id) { kept += 1 }
+                continue
+            }
+            guard let j = pool.firstIndex(where: { $0.key == h.key }) else { continue }
+            let line = lines[h.line]
+            let hasCR = line.hasSuffix("\r")
+            lines[h.line] = (hasCR ? String(line.dropLast()) : line) + " #\(pool[j].id!)#" + (hasCR ? "\r" : "")
+            pool.remove(at: j)
+            matched += 1
+        }
+        let result = insertSceneIDs(lines.joined(separator: "\n"), uid: uid).script
+        let finalIDs = sceneHeadings(result).compactMap(\.id)
+        let added = finalIDs.filter { !oldIDs.contains($0) }.count
+        let removed = oldIDs.subtracting(finalIDs).count
+        return (result, SceneIDMerge(kept: kept, matched: matched, added: added, removed: removed))
+    }
+
     // MARK: Pagination (fountain-data-parser.js)
 
     private static func paginate(_ tokens: inout [Token]) {

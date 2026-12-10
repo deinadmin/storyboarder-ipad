@@ -1,0 +1,665 @@
+import Foundation
+import RealityKit
+import UIKit
+import simd
+import ShotKit
+import StoryboardKit
+import os
+
+let sgLog = Logger(subsystem: "com.storyboarder.ipad", category: "SG")
+
+/// Tags an entity with the scene object it renders, for hit testing.
+struct SGTag: Component { var id: String }
+
+/// The RealityKit scene behind the Shot Generator: builds and updates one entity per scene
+/// object, frames it through the active camera, and renders shots.
+@MainActor
+final class SGViewport {
+    /// The live view, released by `tearDown()`. A hosted UIView carries the SwiftUI environment
+    /// (and with it the model) in its trait collection, so a model that kept its view would keep
+    /// itself alive, and its scene would keep running in RealityKit's shared engine.
+    private(set) var arView: ARView!
+    private let root = AnchorEntity(world: .zero)
+    private let camera = PerspectiveCamera()
+    private let sun = DirectionalLight()
+    private let fill = DirectionalLight()
+    private var ground = ModelEntity()
+    private var room = Entity()
+    private var environment = Entity()
+    private var environmentKey = ""
+    private var roomKey = ""
+    private var nodes: [String: SGNode] = [:]
+    private var shading: SGShading = .outline
+    private var selection: Set<String> = []
+    private var gizmosHidden = false
+    private var ambientKey = -1.0
+    var projectFolder: URL?
+
+    /// Rest-pose model matrices of each character, for framing and pose handles.
+    private(set) var characterJoints: [String: (rig: CharacterRig, matrices: [simd_float4x4], world: simd_float4x4)] = [:]
+
+    init() {
+        arView = ARView(frame: CGRect(x: 0, y: 0, width: 800, height: 450), cameraMode: .nonAR, automaticallyConfigureSession: false)
+        arView.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableGroundingShadows, .disableCameraGrain,
+                                .disableFaceMesh, .disableHDR, .disablePersonOcclusion]
+        arView.environment.background = .color(.init(white: 0.9, alpha: 1))
+        // An editor doesn't need 120 fps; halving the frames halves GPU and compositor load.
+        arView.__preferredFrameRate = 60
+        arView.contentScaleFactor = Self.liveScale
+        arView.scene.addAnchor(root)
+        root.addChild(camera)
+        root.addChild(sun)
+        root.addChild(fill)
+        sun.light.intensity = 3000
+        // No shadows anywhere: the desktop draws none, and shadow maps re-render every frame.
+        fill.light.intensity = 600
+        fill.orientation = simd_quatf(angle: -.pi / 2.5, axis: [1, 0, 0]) * simd_quatf(angle: .pi, axis: [0, 1, 0])
+        buildGround()
+        warmUpShaders()
+        Task { await setUpAmbient() }
+    }
+
+    // MARK: world
+
+    /// The desktop's floor: a 45 m plane with `grid_floor_1.png` repeated 100 times, just below 0.
+    private func buildGround() {
+        let size: Float = 135 / 3
+        let repeats: Float = 100
+        var d = MeshDescriptor(name: "ground")
+        let h = size / 2
+        d.positions = MeshBuffer([[-h, 0, -h], [h, 0, -h], [h, 0, h], [-h, 0, h]])
+        d.normals = MeshBuffer([[0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]])
+        d.textureCoordinates = MeshBuffer([[0, repeats], [repeats, repeats], [repeats, 0], [0, 0]])
+        d.primitives = .triangles([0, 2, 1, 0, 3, 2])
+        guard let mesh = try? MeshResource.generate(from: [d]) else { return }
+        var m = PhysicallyBasedMaterial()
+        m.roughness = .init(floatLiteral: 1); m.metallic = .init(floatLiteral: 0)
+        m.specular = .init(floatLiteral: 0)
+        if let tex = SGAssets.shared.texture(SGAssets.shared.library.root.appending(path: "grid_floor_1.png"), repeating: true) {
+            m.baseColor = .init(tint: .white, texture: .init(tex, sampler: SGAssets.repeatSampler))
+        }
+        ground = ModelEntity(mesh: mesh, materials: [m])
+        ground.position.y = -0.03
+        root.addChild(ground)
+    }
+
+    /// RealityKit compiles a material's GPU pipeline the first time it draws it, and draws
+    /// nothing for that entity until then: seconds of lag on the first character or prop in a
+    /// fresh scene. Draw one of each kind, tiny and in front of the camera, while loading.
+    private func warmUpShaders() {
+        let holder = Entity()
+        holder.position = [0, 0, -1]
+        holder.scale = SIMD3(repeating: 0.002)
+        camera.addChild(holder)
+        let samples: [(SGObject, Bool)] = [
+            (SGScene.makeCharacter(id: "warm-c0", model: "adult-female", height: 1.65, x: 0, y: 0), false),
+            (SGScene.makeCharacter(id: "warm-c1", model: "adult-female", height: 1.65, x: 0, y: 0), true),
+            (SGScene.makeObject(id: "warm-o0", model: "box", x: 0, y: 0), false),
+            (SGScene.makeObject(id: "warm-o1", model: "box", x: 0, y: 0), true),
+            (SGScene.makeLight(id: "warm-l0", x: 0, y: 0), false),
+        ]
+        for (o, selected) in samples {
+            let n = SGNode(id: o.id)
+            holder.addChild(n.entity)
+            n.update(o, viewport: self, selected: selected, shading: .outline, force: false, activeCamera: "", hideGizmos: false)
+            n.entity.components.remove(CollisionComponent.self)
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            holder.removeFromParent()
+            for (o, _) in samples { self?.characterJoints[o.id] = nil }
+        }
+    }
+
+    private func setUpAmbient() async {
+        // A uniform grey sky: soft, even ambient light like the desktop's AmbientLight.
+        let w = 64, h = 32
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+        ctx.setFillColor(gray: 0.75, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        guard let image = ctx.makeImage(), let env = try? await EnvironmentResource(equirectangular: image),
+              let arView else { return }
+        arView.environment.lighting.resource = env
+    }
+
+    /// Ends the live view when the Shot Generator closes: empties its scene, detaches it and lets
+    /// it go, so nothing from this session stays in the renderer the next one uses.
+    func tearDown() {
+        guard let view = arView else { return }
+        view.scene.anchors.removeAll()
+        view.gestureRecognizers?.forEach(view.removeGestureRecognizer)
+        view.removeFromSuperview()
+        arView = nil
+    }
+
+    private func updateRoom(_ world: SGWorld) {
+        let key = "\(world.roomVisible)-\(world.roomWidth)-\(world.roomLength)-\(world.roomHeight)"
+        guard key != roomKey else { return }
+        roomKey = key
+        room.removeFromParent()
+        room = Entity()
+        guard world.roomVisible else { return }
+        let w = Float(world.roomWidth), l = Float(world.roomLength), h = Float(world.roomHeight)
+        var m = PhysicallyBasedMaterial()
+        m.roughness = .init(floatLiteral: 1); m.specular = .init(floatLiteral: 0)
+        if let tex = SGAssets.shared.texture(SGAssets.shared.library.root.appending(path: "grid_wall2.png"), repeating: true) {
+            m.baseColor = .init(tint: .white, texture: .init(tex, sampler: SGAssets.repeatSampler))
+        }
+        if let mesh = Self.roomMesh(width: w, length: l, height: h) {
+            room.addChild(ModelEntity(mesh: mesh, materials: [m]))
+        }
+        root.addChild(room)
+    }
+
+    private func updateEnvironment(_ world: SGWorld) {
+        let p = world.environmentPosition
+        let key = "\(world.environmentFile ?? "")-\(world.environmentVisible)"
+        if key != environmentKey {
+            environmentKey = key
+            environment.removeFromParent()
+            environment = Entity()
+            if world.environmentVisible, let file = world.environmentFile,
+               let url = SGAssets.shared.library.modelURL(file, type: .object, projectFolder: projectFolder),
+               let model = SGAssets.shared.staticModel(url) {
+                for part in model.parts {
+                    environment.addChild(ModelEntity(mesh: part.mesh, materials: [SGMaterials.surface(texture: part.texture, color: part.color, tint: "#000000", shading: shading, grayscale: world.environmentGrayscale)]))
+                }
+            }
+            root.addChild(environment)
+        }
+        environment.position = SIMD3(Float(p.x), Float(p.z), Float(p.y))
+        environment.orientation = simd_quatf(angle: Float(world.environmentRotation), axis: [0, 1, 0])
+        environment.scale = SIMD3(repeating: Float(world.environmentScale))
+    }
+
+    /// Four walls and a ceiling facing inward (desktop build-square-room: texture repeat 4.5
+    /// per 13.2 m).
+    static func roomMesh(width w: Float, length l: Float, height h: Float) -> MeshResource? {
+        let k: Float = 4.5 / 13.2
+        let x = w / 2, z = l / 2
+        var pos: [SIMD3<Float>] = [], nrm: [SIMD3<Float>] = [], uv: [SIMD2<Float>] = [], idx: [UInt32] = []
+        func quad(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ n: SIMD3<Float>, _ uw: Float, _ uh: Float) {
+            let base = UInt32(pos.count)
+            pos += [a, b, c, d]
+            nrm += [n, n, n, n]
+            uv += [[0, 0], [uw * k, 0], [uw * k, uh * k], [0, uh * k]]
+            idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+        }
+        // Each quad is wound counter-clockwise as seen from inside the room.
+        quad([-x, 0, -z], [x, 0, -z], [x, h, -z], [-x, h, -z], [0, 0, 1], w, h)    // back
+        quad([x, 0, z], [-x, 0, z], [-x, h, z], [x, h, z], [0, 0, -1], w, h)       // front
+        quad([-x, 0, z], [-x, 0, -z], [-x, h, -z], [-x, h, z], [1, 0, 0], l, h)    // left
+        quad([x, 0, -z], [x, 0, z], [x, h, z], [x, h, -z], [-1, 0, 0], l, h)       // right
+        quad([-x, h, -z], [x, h, -z], [x, h, z], [-x, h, z], [0, -1, 0], w, l)     // ceiling
+        var d = MeshDescriptor(name: "room")
+        d.positions = MeshBuffer(pos)
+        d.normals = MeshBuffer(nrm)
+        d.textureCoordinates = MeshBuffer(uv)
+        d.primitives = .triangles(idx)
+        return try? MeshResource.generate(from: [d])
+    }
+
+    // MARK: apply
+
+    func apply(_ scene: SGScene, selection: Set<String>, hiddenGizmos: Bool = false) {
+        let world = scene.world
+        let shadingChanged = world.shadingMode != shading
+        shading = world.shadingMode
+        self.selection = selection
+
+        arView.environment.background = .color(UIColor(rgb: world.backgroundColor))
+        ground.isEnabled = world.ground
+        let ambient = world.ambientIntensity
+        if ambient != ambientKey {
+            ambientKey = ambient
+            arView.environment.lighting.intensityExponent = Float(log2(max(ambient, 0.02) * 2))
+        }
+        sun.light.intensity = Float(world.directionalIntensity) * 6000
+        sun.orientation = simd_quatf(angle: Float(world.directionalRotation), axis: [0, 1, 0])
+            * simd_quatf(angle: -Float(world.directionalTilt), axis: [1, 0, 0])
+        updateRoom(world)
+        updateEnvironment(world)
+
+        // Remove deleted objects
+        for id in nodes.keys where scene[id] == nil {
+            nodes[id]?.entity.removeFromParent()
+            nodes[id] = nil
+            characterJoints[id] = nil
+        }
+        // Characters first, so attachables can find their bones.
+        let ordered = scene.all.sorted { ($0.type == .attachable ? 1 : 0) < ($1.type == .attachable ? 1 : 0) }
+        for object in ordered {
+            let node = nodes[object.id] ?? {
+                let n = SGNode(id: object.id)
+                root.addChild(n.entity)
+                nodes[object.id] = n
+                return n
+            }()
+            node.update(object, viewport: self, selected: selection.contains(object.id) || (object.group.map(selection.contains) ?? false),
+                        shading: shading, force: shadingChanged, activeCamera: scene.activeCamera, hideGizmos: hiddenGizmos || gizmosHidden)
+        }
+
+        if let cam = scene[scene.activeCamera] {
+            camera.position = cam.position
+            camera.orientation = cam.orientation
+            camera.camera.fieldOfViewInDegrees = Float(cam.fov)
+            camera.camera.near = 0.01
+            camera.camera.far = 1000
+        }
+    }
+
+    func setGizmosHidden(_ hidden: Bool) {
+        gizmosHidden = hidden
+        for n in nodes.values { n.setGizmoHidden(hidden) }
+    }
+
+    fileprivate func record(character id: String, rig: CharacterRig, matrices: [simd_float4x4], world: simd_float4x4) {
+        characterJoints[id] = (rig, matrices, world)
+    }
+
+    /// World transform of a character's bone.
+    func boneWorld(character id: String, bone: String) -> simd_float4x4? {
+        guard let c = characterJoints[id], let i = c.rig.jointIndex[bone] else { return nil }
+        return c.world * c.matrices[i]
+    }
+
+    // MARK: hit testing
+
+    func object(at point: CGPoint) -> String? {
+        for hit in arView.hitTest(point) {
+            var e: Entity? = hit.entity
+            while let current = e {
+                if let tag = current.components[SGTag.self] { return tag.id }
+                e = current.parent
+            }
+        }
+        return nil
+    }
+
+    /// Where a screen point's ray first touches a scene object, in world space.
+    func surfacePoint(at point: CGPoint) -> SIMD3<Float>? {
+        for hit in arView.hitTest(point) {
+            var e: Entity? = hit.entity
+            while let current = e {
+                if current.components[SGTag.self] != nil { return hit.position }
+                e = current.parent
+            }
+        }
+        return nil
+    }
+
+    /// Where a screen point's ray meets a horizontal plane at `height`.
+    func groundPoint(_ point: CGPoint, height: Float = 0) -> SIMD3<Float>? {
+        guard let ray = arView.ray(through: point) else { return nil }
+        guard abs(ray.direction.y) > 1e-4 else { return nil }
+        let t = (height - ray.origin.y) / ray.direction.y
+        guard t > 0 else { return nil }
+        return ray.origin + ray.direction * t
+    }
+
+    /// Projects a world point into view coordinates using the camera as it is now, not as of the
+    /// last rendered frame (`ARView.project` lags a frame behind camera moves).
+    func project(_ world: SIMD3<Float>) -> CGPoint? {
+        guard let arView else { return nil }
+        let size = arView.bounds.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let local = camera.transformMatrix(relativeTo: nil).inverse * SIMD4(world, 1)
+        guard local.z < -0.01 else { return nil }
+        let f = 1 / tan(camera.camera.fieldOfViewInDegrees * .pi / 360)
+        let aspect = Float(size.width / size.height)
+        let ndcX = (f / aspect) * local.x / -local.z
+        let ndcY = f * local.y / -local.z
+        return CGPoint(x: CGFloat((ndcX + 1) / 2) * size.width, y: CGFloat((1 - ndcY) / 2) * size.height)
+    }
+
+    // MARK: rendering
+
+    /// Renders the shot exactly as framed, without helpers.
+    /// The live view's render scale. The Simulator composites every Metal frame on the Mac,
+    /// and at full Retina size it runs out of drawables and stalls for up to a second; a real
+    /// iPad renders at its native scale.
+    #if targetEnvironment(simulator)
+    static let liveScale: CGFloat = 1
+    #else
+    static let liveScale: CGFloat = 2
+    #endif
+
+    func snapshot() async -> UIImage? {
+        let hidden = gizmosHidden
+        setGizmosHidden(true)
+        for n in nodes.values { n.setSelectionHidden(true) }
+        // Saved shots always render at full resolution.
+        arView.contentScaleFactor = 2
+        defer { arView.contentScaleFactor = Self.liveScale }
+        try? await Task.sleep(for: .milliseconds(120))
+        let image: UIImage? = await withCheckedContinuation { c in
+            arView.snapshot(saveToHDR: false) { c.resume(returning: $0) }
+        }
+        setGizmosHidden(hidden)
+        for n in nodes.values { n.setSelectionHidden(false) }
+        return image
+    }
+}
+
+/// One scene object's entity tree.
+@MainActor
+private final class SGNode {
+    let id: String
+    let entity = Entity()
+    private var content = Entity()
+    private var hulls: [ModelEntity] = []
+    private var bodies: [ModelEntity] = []
+    private var gizmo: Entity?
+    private var last: SGObject?
+    private var contentKey = ""
+    private var selected = false
+    private var selectionHidden = false
+    private var gizmoHidden = false
+    private var shading: SGShading = .outline
+    private var skinned: ModelEntity?
+    private var rig: CharacterRig?
+
+    init(id: String) {
+        self.id = id
+        entity.components.set(SGTag(id: id))
+        entity.addChild(content)
+    }
+
+    private func key(for o: SGObject) -> String {
+        switch o.type {
+        case .character: "\(o.model)|\(o.morphTargets.sorted { $0.key < $1.key })|\(o.emotionPresetId ?? "")"
+        case .object, .attachable: o.model
+        case .image: o.imageAttachmentIds.joined(separator: ",")
+        case .volume: "\(o.volumeImageAttachmentIds)|\(o.numberOfLayers)|\(o.distanceBetweenLayers)|\(o.color)"
+        default: o.type.rawValue
+        }
+    }
+
+    func update(_ o: SGObject, viewport: SGViewport, selected: Bool, shading: SGShading, force: Bool, activeCamera: String, hideGizmos: Bool) {
+        let k = key(for: o)
+        let rebuild = force || k != contentKey || last?.type != o.type
+        let restyle = rebuild || selected != self.selected || o.tintColor != last?.tintColor
+            || o.opacity != last?.opacity || o.color != last?.color
+        self.selected = selected
+        self.shading = shading
+        if rebuild {
+            contentKey = k
+            build(o, viewport: viewport)
+        }
+        if restyle { style(o) }
+        last = o
+
+        // Transform
+        switch o.type {
+        case .attachable:
+            if let parent = o.attachToId, let bone = o.bindBone, let m = viewport.boneWorld(character: parent, bone: bone) {
+                let local = Transform(scale: SIMD3(repeating: Float(o.size)), rotation: Euler.xyz(o.eulerRotation),
+                                      translation: SIMD3(Float(o.x), Float(o.y), Float(o.z)))
+                entity.transform = Transform(matrix: m * local.matrix)
+            }
+        default:
+            entity.position = o.position
+            entity.orientation = o.orientation
+        }
+        switch o.type {
+        case .object:
+            content.scale = SIMD3(Float(o.width), Float(o.height), Float(o.depth))
+        case .image:
+            let aspect = imageAspect
+            content.scale = SIMD3(Float(o.height) * aspect, Float(o.height), 1)
+        case .volume:
+            content.scale = SIMD3(Float(o.width), Float(o.height), Float(o.depth) / max(Float(o.depth), 0.001))
+        case .character:
+            let height = Float(o.height)
+            let s = rig.map { height / max($0.originalHeight, 0.01) } ?? 1
+            content.scale = SIMD3(repeating: s)
+            if let rig, let skinned {
+                let locals = rig.localTransforms(skeleton: o.skeleton, hands: o.handSkeleton, headScale: o.headScale)
+                skinned.jointTransforms = locals
+                for h in hulls { h.jointTransforms = locals }
+                viewport.record(character: o.id, rig: rig, matrices: rig.modelMatrices(locals), world: entity.transformMatrix(relativeTo: nil) * Transform(scale: content.scale).matrix)
+            }
+        default:
+            break
+        }
+        let isActiveCamera = o.type == .camera && o.id == activeCamera
+        entity.isEnabled = o.visible && !isActiveCamera
+        if o.type == .light, let spot = content.children.first(where: { $0 is SpotLight }) as? SpotLight {
+            spot.light.intensity = Float(o.intensity) * 40000
+            spot.light.innerAngleInDegrees = Float(o.angle * (1 - o.penumbra) * 180 / .pi)
+            spot.light.outerAngleInDegrees = Float(o.angle * 180 / .pi)
+            spot.light.attenuationRadius = Float(o.distance)
+        }
+        if o.type == .image { content.isEnabled = true }
+        imageHiddenInShot = o.type == .image && !o.visibleToCam
+        gizmoHidden = hideGizmos
+        gizmo?.isEnabled = !hideGizmos
+    }
+
+    private var imageAspect: Float = 1
+    private var imageHiddenInShot = false
+
+    private func build(_ o: SGObject, viewport: SGViewport) {
+        content.removeFromParent()
+        content = Entity()
+        entity.addChild(content)
+        hulls = []; bodies = []; skinned = nil; rig = nil; gizmo = nil
+        let assets = SGAssets.shared
+        switch o.type {
+        case .object, .attachable:
+            let model: SGAssets.StaticModel? = o.model == "box" && o.type == .object
+                ? assets.box
+                : assets.library.modelURL(o.model, type: o.type, projectFolder: viewport.projectFolder).flatMap(assets.staticModel)
+            guard let model else { break }
+            let holder = Entity()
+            if o.model == "box" && o.type == .object { holder.position.y = 0.5 }
+            for part in model.parts {
+                let body = ModelEntity(mesh: part.mesh, materials: [])
+                body.components.set(SGPart(texture: part.texture, color: part.color))
+                let hull = ModelEntity(mesh: part.hull, materials: [])
+                holder.addChild(body); holder.addChild(hull)
+                bodies.append(body); hulls.append(hull)
+            }
+            content.addChild(holder)
+        case .character:
+            guard let url = assets.library.modelURL(o.model, type: .character, projectFolder: viewport.projectFolder),
+                  let rig = assets.rig(url) else { break }
+            let order = assets.library.characters.first { $0.id == o.model }?.morphTargets ?? ["ectomorphic", "mesomorphic", "endomorphic"]
+            guard let meshes = rig.meshes(morphs: o.morphTargets, order: order) else { break }
+            let body = ModelEntity(mesh: meshes.body, materials: [])
+            let emotion = o.emotionPresetId.flatMap { assets.library.imageURL($0, type: .character, projectFolder: viewport.projectFolder) }
+            body.components.set(SGPart(texture: rig.texture(emotion: emotion), color: [1, 1, 1, 1]))
+            let hull = ModelEntity(mesh: meshes.hull, materials: [])
+            content.addChild(body); content.addChild(hull)
+            bodies = [body]; hulls = [hull]
+            skinned = body; self.rig = rig
+        case .camera:
+            let g = SGGizmos.camera()
+            content.addChild(g); gizmo = g
+        case .light:
+            let spot = SpotLight()
+            // The desktop's spot is rotated π/2 about X with its target at local +Z: at
+            // tilt 0 it shines straight down. RealityKit spots shine along -Z.
+            spot.orientation = simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])
+            content.addChild(spot)
+            let g = SGGizmos.light()
+            content.addChild(g); gizmo = g
+        case .image:
+            let id = o.imageAttachmentIds.first ?? "placeholder"
+            let url = assets.library.imageURL(id, type: .image, projectFolder: viewport.projectFolder)
+            let tex = url.flatMap { assets.texture($0) }
+            imageAspect = tex.map { Float($0.width) / Float(max($0.height, 1)) } ?? 1
+            let plane = ModelEntity(mesh: .generatePlane(width: 1, height: 1), materials: [])
+            plane.position.y = 0.5
+            plane.components.set(SGPart(texture: tex, color: [1, 1, 1, 1]))
+            content.addChild(plane)
+            bodies = [plane]
+        case .volume:
+            let ids = o.volumeImageAttachmentIds.isEmpty ? ["rain1"] : o.volumeImageAttachmentIds
+            let layers = max(1, o.numberOfLayers)
+            for i in 0 ..< layers {
+                let url = assets.library.imageURL(ids[i % ids.count], type: .volume, projectFolder: viewport.projectFolder)
+                let tex = url.flatMap { assets.texture($0) }
+                let plane = ModelEntity(mesh: .generatePlane(width: 1, height: 1), materials: [])
+                let offset = (Float(i) - Float(layers - 1) / 2) * Float(o.distanceBetweenLayers)
+                plane.position = [0, 0.5, offset]
+                plane.components.set(SGPart(texture: tex, color: [1, 1, 1, 1]))
+                content.addChild(plane)
+                bodies.append(plane)
+            }
+        case .group:
+            break
+        }
+        // Hit testing: a box around what we drew (cameras and lights use their gizmo).
+        let bounds = content.visualBounds(relativeTo: entity)
+        if bounds.isEmpty == false, bounds.extents.x.isFinite {
+            let e = simd_max(bounds.extents, SIMD3(repeating: 0.1))
+            entity.components.set(CollisionComponent(shapes: [ShapeResource.generateBox(size: e).offsetBy(translation: bounds.center)]))
+        } else {
+            entity.components.remove(CollisionComponent.self)
+        }
+    }
+
+    private func style(_ o: SGObject) {
+        let tint = o.tintColor
+        for body in bodies {
+            let part = body.components[SGPart.self] ?? SGPart(texture: nil, color: [1, 1, 1, 1])
+            switch o.type {
+            case .image:
+                body.model?.materials = [SGMaterials.image(texture: part.texture, opacity: o.opacity)]
+            case .volume:
+                body.model?.materials = [SGMaterials.volume(texture: part.texture, color: o.color, opacity: o.opacity)]
+            default:
+                body.model?.materials = [SGMaterials.surface(texture: part.texture, color: part.color, tint: tint, shading: shading, grayscale: false)]
+            }
+        }
+        let showHull = shading == .outline || selected
+        for hull in hulls {
+            hull.model?.materials = [SGMaterials.outline(selected: selected)]
+            hull.isEnabled = showHull && !selectionHidden
+        }
+        if let gizmo { SGGizmos.highlight(gizmo, selected: selected) }
+    }
+
+    func setGizmoHidden(_ hidden: Bool) {
+        gizmoHidden = hidden
+        gizmo?.isEnabled = !hidden
+        if imageHiddenInShot { content.isEnabled = !hidden }
+    }
+
+    func setSelectionHidden(_ hidden: Bool) {
+        selectionHidden = hidden
+        let showHull = shading == .outline || (selected && !hidden)
+        for hull in hulls {
+            hull.model?.materials = [SGMaterials.outline(selected: selected && !hidden)]
+            hull.isEnabled = showHull
+        }
+    }
+}
+
+/// The texture/colour a body part was loaded with, kept for restyling.
+struct SGPart: Component {
+    var texture: TextureResource?
+    var color: SIMD4<Float>
+}
+
+enum SGMaterials {
+    static func surface(texture: TextureResource?, color: SIMD4<Float>, tint: String, shading: SGShading, grayscale: Bool) -> any RealityKit.Material {
+        let base = UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: 1)
+        switch shading {
+        case .flat, .depth:
+            var m = UnlitMaterial()
+            if let texture, shading == .flat { m.color = .init(tint: base, texture: .init(texture)) }
+            else { m.color = .init(tint: shading == .depth ? UIColor(white: 0.85, alpha: 1) : base) }
+            return m
+        case .wireframe:
+            var m = UnlitMaterial(color: UIColor(white: 0.25, alpha: 1))
+            m.triangleFillMode = .lines
+            return m
+        case .outline:
+            var m = PhysicallyBasedMaterial()
+            if let texture { m.baseColor = .init(tint: base, texture: .init(texture)) } else { m.baseColor = .init(tint: base) }
+            m.roughness = 0.95
+            m.metallic = .init(floatLiteral: 0)
+            let t = UIColor(hex: tint)
+            if t != .black { m.emissiveColor = .init(color: t); m.emissiveIntensity = 0.6 }
+            return m
+        }
+    }
+
+    static func outline(selected: Bool) -> any RealityKit.Material {
+        var m = UnlitMaterial(color: selected ? UIColor(Theme.tally) : .black)
+        m.faceCulling = .front
+        return m
+    }
+
+    static func image(texture: TextureResource?, opacity: Double) -> any RealityKit.Material {
+        var m = UnlitMaterial()
+        if let texture { m.color = .init(tint: .white, texture: .init(texture)) } else { m.color = .init(tint: .lightGray) }
+        m.faceCulling = .none
+        if opacity < 1 { m.blending = .transparent(opacity: .init(floatLiteral: Float(opacity))) }
+        return m
+    }
+
+    static func volume(texture: TextureResource?, color: Int, opacity: Double) -> any RealityKit.Material {
+        var m = UnlitMaterial()
+        m.color = .init(tint: UIColor(rgb: color), texture: texture.map { .init($0) })
+        m.faceCulling = .none
+        m.blending = .transparent(opacity: .init(scale: Float(opacity), texture: texture.map { .init($0) }))
+        return m
+    }
+}
+
+/// Helper models for cameras and lights (hidden when a shot is rendered).
+@MainActor
+enum SGGizmos {
+    static func camera() -> Entity {
+        let e = Entity()
+        let body = ModelEntity(mesh: .generateBox(width: 0.18, height: 0.14, depth: 0.24, cornerRadius: 0.02), materials: [UnlitMaterial(color: .darkGray)])
+        body.position.z = 0.12
+        let lens = ModelEntity(mesh: .generateCylinder(height: 0.1, radius: 0.05), materials: [UnlitMaterial(color: .gray)])
+        lens.orientation = simd_quatf(angle: .pi / 2, axis: [1, 0, 0])
+        lens.position.z = -0.04
+        e.addChild(body); e.addChild(lens)
+        e.name = "gizmo"
+        return e
+    }
+
+    static func light() -> Entity {
+        let e = Entity()
+        let bulb = ModelEntity(mesh: .generateSphere(radius: 0.08), materials: [UnlitMaterial(color: UIColor(red: 0.55, green: 0.47, blue: 0.95, alpha: 1))])
+        let cone = ModelEntity(mesh: .generateCone(height: 0.16, radius: 0.08), materials: [UnlitMaterial(color: UIColor(red: 0.55, green: 0.47, blue: 0.95, alpha: 1))])
+        // Cones are built along +Y; flip so the tip shows the beam (down at tilt 0).
+        cone.orientation = simd_quatf(angle: .pi, axis: [1, 0, 0])
+        cone.position.y = -0.1
+        e.addChild(bulb); e.addChild(cone)
+        e.name = "gizmo"
+        return e
+    }
+
+    static func highlight(_ gizmo: Entity, selected: Bool) {
+        for case let m as ModelEntity in gizmo.children {
+            if selected { m.model?.materials = [UnlitMaterial(color: UIColor(Theme.tally))] }
+        }
+    }
+}
+
+extension UIColor {
+    convenience init(rgb: Int) {
+        self.init(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+    }
+
+    convenience init(hex: String) {
+        let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        self.init(rgb: Int(s, radix: 16) ?? 0)
+    }
+
+    var rgbInt: Int {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (Int(max(0, min(1, r)) * 255) << 16) | (Int(max(0, min(1, g)) * 255) << 8) | Int(max(0, min(1, b)) * 255)
+    }
+
+    var hexString: String { String(format: "#%06x", rgbInt) }
+}

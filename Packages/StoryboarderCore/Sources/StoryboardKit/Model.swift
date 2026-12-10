@@ -167,6 +167,22 @@ public struct Board: Identifiable, Hashable, Sendable {
         layer(.reference)?.opacity ?? LayerKey.defaultReferenceOpacity
     }
 
+    /// The Shot Generator scene (`board.sg.data`), if this board has one.
+    public var shotGeneratorData: JSONObject? {
+        raw["sg"]?.objectValue?["data"]?.objectValue
+    }
+
+    /// Stores a Shot Generator scene the way the desktop does: `sg = {version, data}`, plus the
+    /// `shot-generator` layer at full opacity with a thumbnail.
+    public mutating func setShotGenerator(data: JSONObject, version: String) {
+        raw["sg"] = .object(JSONObject([("version", .string(version)), ("data", .object(data))]))
+        var ref = layer(.shotGenerator) ?? LayerRef(url: Filenames.layer(boardURL: url, .shotGenerator))
+        ref.url = Filenames.layer(boardURL: url, .shotGenerator)
+        ref.opacity = 1
+        ref.raw["thumbnail"] = .string(Filenames.layerThumbnail(boardURL: url, .shotGenerator))
+        setLayer(.shotGenerator, ref)
+    }
+
     /// Sets the reference layer's opacity (only if the board has a reference layer).
     public mutating func setReferenceOpacity(_ value: Double) {
         guard var ref = layer(.reference) else { return }

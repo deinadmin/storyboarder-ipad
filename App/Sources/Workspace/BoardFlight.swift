@@ -1,5 +1,6 @@
 import SwiftUI
 import StoryboardKit
+import BrushEngine
 
 /// Where the board sits in each mode. Draw, Boards and Play all place the *same* board, so a mode
 /// change is one picture flying between these rectangles (see `WorkspaceView`).
@@ -40,6 +41,8 @@ struct BoardShadow: Equatable {
     static let none = BoardShadow()
     static let card = BoardShadow(white: 0.22, radius: 34)          // OverviewCard, current
     static let screen = BoardShadow(white: 0.18, radius: 60)        // ScreeningView
+    /// The live canvas's own sheet shadow (CanvasEngine), so the hand-over doesn't pop.
+    static let sheet = BoardShadow(black: Double(CanvasEngine.sheetShadow), radius: 24, y: 12)
 
     func mix(_ other: BoardShadow, _ t: Double) -> BoardShadow {
         func l(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }

@@ -231,6 +231,77 @@ public struct ScriptProject: Sendable, Hashable {
         return (Script.parse(text, fallbackTitle: fallback), added)
     }
 
+    /// Replaces the script with a new version of it, carrying the scene IDs over so the
+    /// storyboards stay with their scenes (see `Fountain.mergeSceneIDs`).
+    public func replaceScript(with text: String) throws -> Fountain.SceneIDMerge {
+        let previous = (try? String(contentsOf: scriptURL, encoding: .utf8)) ?? ""
+        let merged = Fountain.mergeSceneIDs(text, previous: previous)
+        try Data(merged.script.utf8).write(to: scriptURL, options: .atomic)
+        return merged.merge
+    }
+
+    public enum AdoptError: LocalizedError {
+        case noScenes, noStoryboard
+        public var errorDescription: String? {
+            switch self {
+            case .noScenes: "Could not find any scenes in this Fountain script. Scene headings start with INT. or EXT."
+            case .noStoryboard: "Could not find the project’s .storyboarder file."
+            }
+        }
+    }
+
+    /// Turns a single-storyboard project into a script project, in place: the script goes in
+    /// next to `storyboards/`, and the project's boards become the first scene's storyboard,
+    /// laid out the way desktop lays out script projects. Everything that was in the folder
+    /// moves into that scene's folder; if a move fails, everything is moved back.
+    public static func adopt(folder: URL, script text: String) throws -> ScriptProject {
+        let fm = FileManager.default
+        guard let sceneFile = ProjectStore.sceneFile(inFolder: folder) else { throw AdoptError.noStoryboard }
+        let name = sceneFile.deletingPathExtension().lastPathComponent
+        let withIDs = Fountain.insertSceneIDs(text).script
+        let script = Script.parse(withIDs, fallbackTitle: name)
+        guard !Fountain.sceneHeadings(withIDs).isEmpty, let first = script.scenes.first else { throw AdoptError.noScenes }
+        let aspectRatio = (try? ProjectFile.decode(Data(contentsOf: sceneFile)).aspectRatio) ?? 16.0 / 9.0
+
+        var scriptURL = folder.appending(path: "\(name).fountain")
+        var n = 2
+        while fm.fileExists(atPath: scriptURL.path) { scriptURL = folder.appending(path: "\(name) \(n).fountain"); n += 1 }
+        let project = ScriptProject(scriptURL: scriptURL)
+
+        // Gather everything into a staging folder first, so a failure can be undone.
+        let staging = folder.appending(path: ".adopting-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        let items = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent != staging.lastPathComponent }
+        var moved: [URL] = []
+        do {
+            for item in items {
+                try fm.moveItem(at: item, to: staging.appending(path: item.lastPathComponent))
+                moved.append(item)
+            }
+            try fm.createDirectory(at: project.storyboardsURL, withIntermediateDirectories: false)
+            let sceneFolder = project.storyboardsURL.appending(path: first.folderName, directoryHint: .isDirectory)
+            try fm.moveItem(at: staging, to: sceneFolder)
+            try fm.moveItem(at: sceneFolder.appending(path: sceneFile.lastPathComponent),
+                            to: sceneFolder.appending(path: "\(first.folderName).storyboarder"))
+        } catch {
+            // Put it all back where it was.
+            let sceneFolder = project.storyboardsURL.appending(path: first.folderName)
+            let source = fm.fileExists(atPath: staging.path) ? staging : sceneFolder
+            if source == sceneFolder {
+                try? fm.moveItem(at: sceneFolder.appending(path: "\(first.folderName).storyboarder"),
+                                 to: sceneFolder.appending(path: sceneFile.lastPathComponent))
+            }
+            for item in moved { try? fm.moveItem(at: source.appending(path: item.lastPathComponent), to: item) }
+            try? fm.removeItem(at: source)
+            try? fm.removeItem(at: project.storyboardsURL)
+            throw error
+        }
+        try Data(withIDs.utf8).write(to: scriptURL, options: .atomic)
+        try project.writeSettings(Settings(lastScene: 0, aspectRatio: aspectRatio))
+        return project
+    }
+
     /// The existing storyboard folder for a scene, matched on the end of its folder name.
     public func existingFolder(for scene: Script.Scene) -> URL? {
         let items = (try? FileManager.default.contentsOfDirectory(at: storyboardsURL, includingPropertiesForKeys: [.isDirectoryKey])) ?? []

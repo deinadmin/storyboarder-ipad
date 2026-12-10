@@ -2,53 +2,88 @@ import SwiftUI
 import StoryboardKit
 
 /// The bottom film strip: a dark band with sprocket holes, a cut marker at every new shot,
-/// and the current board raised and lit.
+/// and the current board lit.
 struct FilmStrip: View {
     @Environment(ProjectSession.self) private var session
-    @State private var scrolledID: String?
+    /// Live horizontal content offset, so the sprocket holes travel with the frames like one tape.
+    @State private var tapeOffset: CGFloat = 0
+    /// True while the last board is current: the strip stays pinned to its end as it grows.
+    @State private var pinnedToEnd = false
     @State private var dragging: String?
 
     private let frameHeight: CGFloat = 56
+    private static let addButtonID = "film-strip-add"
 
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 8) {
-                ForEach(Array(session.boards.enumerated()), id: \.element.uid) { index, board in
-                    HStack(spacing: 8) {
-                        if board.newShot && index > 0 { CutMarker(height: frameHeight) }
-                        StripFrame(board: board, isCurrent: index == session.currentIndex, height: frameHeight)
-                            .opacity(dragging == board.uid ? 0.35 : 1)
-                            .onTapGesture {
-                                withAnimation(Theme.snap) { session.select(index) }
-                            }
-                            .contextMenu { menu(index) }
-                            .onDrag {
-                                session.beginReorder()
-                                dragging = board.uid
-                                return NSItemProvider(object: board.uid as NSString)
-                            }
-                            .onDrop(of: [.text], delegate: ReorderDrop(target: board.uid, session: session, dragging: $dragging))
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 8) {
+                    ForEach(Array(session.boards.enumerated()), id: \.element.uid) { index, board in
+                        HStack(spacing: 8) {
+                            if board.newShot && index > 0 { CutMarker(height: frameHeight) }
+                            StripFrame(board: board, isCurrent: index == session.currentIndex, height: frameHeight)
+                                .opacity(dragging == board.uid ? 0.35 : 1)
+                                .onTapGesture {
+                                    withAnimation(Theme.snap) { session.select(index) }
+                                }
+                                .contextMenu { menu(index) }
+                                .onDrag {
+                                    session.beginReorder()
+                                    dragging = board.uid
+                                    return NSItemProvider(object: board.uid as NSString)
+                                }
+                                .onDrop(of: [.text], delegate: ReorderDrop(target: board.uid, session: session, dragging: $dragging))
+                        }
+                        .id(board.uid)
                     }
-                    .id(board.uid)
+                    AddBoardButton(height: frameHeight)
+                        .id(Self.addButtonID)
                 }
-                AddBoardButton(height: frameHeight)
+                .padding(.horizontal, 10)
             }
-            .padding(.horizontal, 22)
-            .scrollTargetLayout()
+            .scrollIndicators(.hidden)
+            // While parked at the end, growth keeps the trailing edge in place, so a new frame
+            // pushes the strip along with it instead of sliding off screen.
+            .defaultScrollAnchor(pinnedToEnd ? .trailing : .leading, for: .sizeChanges)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in tapeOffset = x }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { pinnedToEnd = false }
+            }
+            .onChange(of: session.currentIndex, initial: true) { _, _ in follow(proxy) }
+            .onChange(of: session.boards.count) { _, _ in follow(proxy) }
         }
-        .scrollIndicators(.hidden)
-        .scrollPosition(id: $scrolledID, anchor: .center)
         .frame(height: frameHeight + 22)
         .padding(.vertical, 10)
-        .overlay(alignment: .top) { SprocketEdge(color: .white.opacity(0.16)).padding(.horizontal, 18).padding(.top, 2) }
-        .overlay(alignment: .bottom) { SprocketEdge(color: .white.opacity(0.16)).padding(.horizontal, 18).padding(.bottom, 2) }
+        .overlay {
+            VStack(spacing: 0) {
+                SprocketEdge(color: .white.opacity(0.16), phase: tapeOffset)
+                Spacer(minLength: 0)
+                SprocketEdge(color: .white.opacity(0.16), phase: tapeOffset)
+            }
+            .padding(.vertical, 2)
+            .clipShape(.rect(cornerRadius: 24))
+        }
         .glassEffect(.regular.tint(.black.opacity(0.62)), in: .rect(cornerRadius: 24))
         .padding(.horizontal, 24)
         .padding(.bottom, 10)
         .sensoryFeedback(.selection, trigger: session.currentIndex)
-        .onChange(of: session.currentIndex, initial: true) { _, _ in
-            withAnimation(Theme.snap) { scrolledID = session.currentBoard?.uid }
+    }
+
+    /// Keeps the current board in view. On the last board, run to the very end so the "+" stays
+    /// under the finger and new boards can be added in quick succession.
+    private func follow(_ proxy: ScrollViewProxy) {
+        let isLast = session.currentIndex == session.boards.count - 1
+        pinnedToEnd = isLast
+        if isLast {
+            scrollToEnd(proxy)
+        } else if let uid = session.currentBoard?.uid {
+            withAnimation(Theme.snap) { proxy.scrollTo(uid, anchor: .center) }
         }
+    }
+
+    /// Rides the same spring as the board insertion, so the strip and the new frame move as one.
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
+        withAnimation(Theme.morph) { proxy.scrollTo(Self.addButtonID, anchor: .trailing) }
     }
 }
 
@@ -109,7 +144,6 @@ private struct AddBoardButton: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.lift)
-        .keyboardShortcut("n", modifiers: [])
         .accessibilityLabel("New board")
     }
 }
@@ -138,7 +172,6 @@ private struct StripFrame: View {
                     .padding(-1.5)
             }
             .shadow(color: isCurrent ? Theme.tally.opacity(0.55) : .clear, radius: 10)
-            .scaleEffect(isCurrent ? 1.14 : 1)
             .zIndex(isCurrent ? 1 : 0)
             .animation(Theme.snap, value: isCurrent)
             .hoverEffect(.lift)

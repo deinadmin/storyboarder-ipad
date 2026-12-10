@@ -18,9 +18,11 @@ final class ScriptSession {
     private(set) var openedScenes = 0
     /// The script panel is showing (instead of the board inspector).
     var showPanel = true
-    /// Scene IDs were written into the script file on open.
+    /// Scene IDs were written into the script file on open (or on a reload).
     var addedSceneIDs = false
     var lastError: String?
+    @ObservationIgnored private var watcher: ScriptWatcher?
+    @ObservationIgnored private var loadedModified: Date?
 
     var currentScene: Script.Scene? { script.scenes.indices.contains(sceneIndex) ? script.scenes[sceneIndex] : nil }
     var needsSetup: Bool { settings == nil }
@@ -37,9 +39,15 @@ final class ScriptSession {
             let loaded = try project.load()
             return (loaded.script, loaded.addedIDs, project.readSettings())
         }.value
+        guard !script.scenes.isEmpty else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey:
+                "Could not find any scenes in this Fountain script. Scene headings start with INT. or EXT."])
+        }
         let session = ScriptSession(project: project, script: script, settings: settings)
         session.addedSceneIDs = added
+        session.loadedModified = project.modified
         session.refreshCounts()
+        session.repairDesktopFiles()
         if let settings {
             try await session.openScene(min(max(0, settings.lastScene), max(0, script.scenes.count - 1)))
         }
@@ -57,9 +65,9 @@ final class ScriptSession {
     func color(of scene: Script.Scene) -> Color { SceneColor.color(script.locationIndex(of: scene) ?? 0) }
     func locationIndex(of scene: Script.Scene) -> Int { script.locationIndex(of: scene) ?? 0 }
 
-    func openScene(_ index: Int) async throws {
+    func openScene(_ index: Int, force: Bool = false) async throws {
         guard script.scenes.indices.contains(index), let settings, !isSwitching else { return }
-        if scene != nil, index == sceneIndex { return }
+        if scene != nil, index == sceneIndex, !force { return }
         isSwitching = true
         defer { isSwitching = false }
         if let scene {
@@ -91,6 +99,102 @@ final class ScriptSession {
         if let s = currentScene, let scene { boardCounts[s.sceneID] = scene.boards.count }
     }
 
+    // MARK: Watching the script
+
+    /// Follows edits made to the script elsewhere (another app in Split View, Files, iCloud),
+    /// as desktop does by watching the file: scenes, dialogue and timings update in place.
+    func startWatching() {
+        guard watcher == nil else { return }
+        watcher = ScriptWatcher(url: project.scriptURL) { [weak self] in
+            Task { @MainActor in self?.reload(force: false) }
+        }
+    }
+
+    func stopWatching() {
+        watcher?.invalidate()
+        watcher = nil
+    }
+
+    /// Re-reads the script if it changed on disk (always, if `force`). New scenes get IDs
+    /// written in, like on first open; the open scene stays open, matched by its ID.
+    func reload(force: Bool) {
+        guard force || project.modified != loadedModified else { return }
+        let project = project
+        Task {
+            do {
+                let loaded = try await Task.detached(priority: .userInitiated) { try project.load() }.value
+                loadedModified = project.modified
+                guard !loaded.script.scenes.isEmpty else { return }
+                let openID = currentScene?.sceneID
+                withAnimation(Theme.morph) { script = loaded.script }
+                if loaded.addedIDs { addedSceneIDs = true }
+                refreshCounts()
+                if let openID, let index = script.scenes.firstIndex(where: { $0.sceneID == openID }) {
+                    sceneIndex = index
+                } else if scene != nil {
+                    // The open scene was cut from the script: move to the one that took its place.
+                    try await openScene(min(sceneIndex, script.scenes.count - 1), force: true)
+                }
+            } catch {
+                lastError = "Could not reload the script. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// What the last Update Script… did, for the notice.
+    var updateSummary: String?
+
+    /// Replaces the script with a new version picked in Files. Scenes keep their storyboards
+    /// through their scene IDs, or by heading when the new file has none.
+    func updateScript(with text: String) {
+        guard Fountain.containsSceneHeadings(text) else {
+            lastError = "Could not find any scenes in this Fountain script. Scene headings start with INT. or EXT."
+            return
+        }
+        let project = project
+        Task {
+            do {
+                let merge = try await Task.detached(priority: .userInitiated) { try project.replaceScript(with: text) }.value
+                reload(force: true)
+                updateSummary = Self.describe(merge)
+            } catch {
+                lastError = "Could not update the script. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private static func describe(_ m: Fountain.SceneIDMerge) -> String {
+        func scenes(_ n: Int) -> String { n == 1 ? "1 scene" : "\(n) scenes" }
+        var parts: [String] = []
+        let kept = m.kept + m.matched
+        if kept > 0 {
+            parts.append("\(scenes(kept)) kept \(kept == 1 ? "its" : "their") storyboards"
+                + (m.matched > 0 ? " (\(m.matched) matched by scene heading)." : "."))
+        }
+        if m.added > 0 { parts.append("\(scenes(m.added)) \(m.added == 1 ? "is" : "are") new.") }
+        if m.removed > 0 {
+            parts.append("\(scenes(m.removed)) \(m.removed == 1 ? "is" : "are") no longer in the script; \(m.removed == 1 ? "its" : "their") boards stay in the project folder.")
+        }
+        return parts.isEmpty ? "The script is up to date." : parts.joined(separator: " ")
+    }
+
+    /// Every storyboarded scene gets the files desktop checks for on open (see
+    /// `BoardRenderer.missingDesktopFiles`), not just the ones opened here.
+    func repairDesktopFiles() {
+        let folders = script.scenes.compactMap { project.existingFolder(for: $0) }
+        Task.detached(priority: .utility) {
+            for folder in folders {
+                guard let url = ProjectStore.sceneFile(inFolder: folder),
+                      let data = try? Data(contentsOf: url),
+                      let file = try? ProjectFile.decode(data) else { continue }
+                let store = ProjectStore(folderURL: folder, sceneURL: url)
+                for write in BoardRenderer.missingDesktopFiles(file: file, store: store) {
+                    try? await store.writeImage(write.data, as: write.filename)
+                }
+            }
+        }
+    }
+
     private func refreshCounts() {
         boardCounts = project.sceneSummaries(script).mapValues(\.boards)
     }
@@ -101,6 +205,7 @@ extension ProjectSession {
         let result = try await store.load()
         let session = ProjectSession(store: store, file: result.file)
         if result.migrated { session.metadataChanged() }
+        session.repairDesktopFiles()
         return session
     }
 
@@ -144,4 +249,29 @@ extension ProjectSession {
             }
         }
     }
+}
+
+private extension ScriptProject {
+    var modified: Date? {
+        try? scriptURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+}
+
+/// Tells the script session when its file changes on disk. Nonisolated: the file coordinator
+/// reads `presentedItemURL` and calls back from its own threads.
+nonisolated final class ScriptWatcher: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue: OperationQueue = .main
+    private let onChange: @Sendable () -> Void
+
+    init(url: URL, onChange: @escaping @Sendable () -> Void) {
+        presentedItemURL = url
+        self.onChange = onChange
+        super.init()
+        NSFileCoordinator.addFilePresenter(self)
+    }
+
+    func invalidate() { NSFileCoordinator.removeFilePresenter(self) }
+
+    func presentedItemDidChange() { onChange() }
 }

@@ -122,6 +122,9 @@ struct LayersPanel: View {
 /// Toggles for composition guides and dialogue captions.
 struct GuidesMenu: View {
     @Environment(ProjectSession.self) private var session
+    /// The toolbar's ink (see EditorActions): a plain color, not `.primary`, which glass
+    /// re-adapts while the workspace switches modes.
+    var ink: Color = .primary
 
     var body: some View {
         Menu {
@@ -141,7 +144,7 @@ struct GuidesMenu: View {
             Image(systemName: "squareshape.split.3x3")
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 44, height: 44)
-                .foregroundStyle(session.guides.isEmpty && !session.showCaptions ? Color.primary : Theme.tally)
+                .foregroundStyle(session.guides.isEmpty && !session.showCaptions ? ink : Theme.tally)
                 .contentShape(.rect)
         }
         .menuStyle(.button)

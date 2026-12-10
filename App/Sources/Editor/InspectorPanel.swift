@@ -22,6 +22,7 @@ struct InspectorPanel: View {
                           font: .system(size: 15, design: .serif), prompt: "What happens in the frame")
                     field("Notes", text: session.binding(\.notes), field: .notes,
                           font: .system(size: 14), prompt: "Camera, lens, sound, reminders…")
+                    BoardAudioSection()
                     footer(board)
                 }
                 .padding(20)
@@ -65,7 +66,6 @@ struct InspectorPanel: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
-            .keyboardShortcut("/", modifiers: [])
             .help("Start a new shot at this board")
         }
     }
@@ -112,14 +112,12 @@ struct InspectorPanel: View {
                 } label: {
                     Label("Duplicate", systemImage: "plus.square.on.square").frame(maxWidth: .infinity)
                 }
-                .keyboardShortcut("d", modifiers: [])
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
                     Label("Delete", systemImage: "trash").frame(maxWidth: .infinity)
                 }
                 .disabled(session.boards.count < 2)
-                .keyboardShortcut(.delete, modifiers: .command)
             }
             .buttonStyle(.glass)
             .controlSize(.large)

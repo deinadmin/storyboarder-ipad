@@ -161,3 +161,15 @@ extension ImageScaling {
         return ctx.makeImage()
     }
 }
+
+extension ImageScaling {
+    /// Draws `image` aspect-filled and centred on a `width × height` canvas (edges cropped).
+    nonisolated static func cover(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard let ctx = BoardRenderer.makeContext(width: width, height: height) else { return nil }
+        ctx.interpolationQuality = .high
+        let s = max(Double(width) / Double(image.width), Double(height) / Double(image.height))
+        let w = Double(image.width) * s, h = Double(image.height) * s
+        ctx.draw(image, in: CGRect(x: (Double(width) - w) / 2, y: (Double(height) - h) / 2, width: w, height: h))
+        return ctx.makeImage()
+    }
+}

@@ -22,7 +22,9 @@ final class ProjectSession {
     var currentIndex: Int = 0 {
         didSet { if currentIndex != oldValue { currentBoardChanged() } }
     }
-    var mode: WorkspaceMode = .draw
+    var mode: WorkspaceMode = .draw {
+        didSet { if mode != oldValue { modeChanged(from: oldValue) } }
+    }
     var ambientTint: Color = Theme.tally
 
     /// Bumped per board when its pixels change, so previews reload.
@@ -50,6 +52,23 @@ final class ProjectSession {
     var selection: SelectionState?
     var guides: Set<Guide> = [] { didSet { UserDefaults.standard.set(guides.map(\.rawValue), forKey: "guides.v1") } }
     var showCaptions = false
+    /// The photo or file picker the Import button or File › Import asked for.
+    var importRequest: ImportRequest?
+    /// The Import Script picker is up: Update Script… in a script project, Add Script… otherwise.
+    var scriptImportRequested = false
+    /// File › Print or Export to PDF… is up.
+    var pdfExportRequested = false
+    /// Board sound players, screening playback and the microphone recorder.
+    let sounds = SoundBank()
+    let screening = ScreeningPlayer()
+    let recorder = BoardRecorder()
+    var audioError: String?
+    /// Asks the workspace to show its audio file picker (a nested `fileImporter` won't present).
+    var audioImportRequested = false
+    /// The board the Shot Generator was opened on, while it's up over the workspace.
+    var shotGeneratorBoard: String?
+    /// The Shot Generator's model, once its 3D view has been built.
+    var shotGenerator: ShotGeneratorModel?
 
     // Undo
     let history = History()
@@ -78,6 +97,8 @@ final class ProjectSession {
         guides = Set((UserDefaults.standard.stringArray(forKey: "guides.v1") ?? []).compactMap(Guide.init(rawValue:)))
         applyTool()
         currentBoardChanged()
+        screening.session = self
+        refreshSounds()
     }
 
     static func open(_ entry: ProjectLibrary.Entry) async throws -> ProjectSession {
@@ -85,7 +106,19 @@ final class ProjectSession {
         let result = try await store.load()
         let session = ProjectSession(store: store, file: result.file)
         if result.migrated { session.metadataDirty = true; session.scheduleSave() }
+        session.repairDesktopFiles()
         return session
+    }
+
+    /// Writes thumbnails, posterframes and layer files desktop expects but that older iPad
+    /// builds didn't create for boards that were never drawn on.
+    func repairDesktopFiles() {
+        let file = file, store = store
+        Task.detached(priority: .utility) {
+            for write in BoardRenderer.missingDesktopFiles(file: file, store: store) {
+                try? await store.writeImage(write.data, as: write.filename)
+            }
+        }
     }
 
     // MARK: Navigation
@@ -107,7 +140,21 @@ final class ProjectSession {
     }
 
     private func currentBoardChanged() {
+        screening.boardChanged()
+        // In Play the canvas isn't on screen: loading every board it cuts or scrubs past into it
+        // (and its onion skin) would only compete with the screening. That waits for Draw.
+        guard mode != .screening else {
+            if !screening.scrubbing { updateAmbientTint() }
+            return
+        }
         updateAmbientTint()
+        loadCurrentBoard()
+        refreshOnion()
+    }
+
+    /// Leaving Play: bring the canvas (and onion skin) up to the board Play stopped on.
+    func catchUpCanvas() {
+        guard let engine, engine.current?.uid != currentBoard?.uid else { return }
         loadCurrentBoard()
         refreshOnion()
     }
@@ -183,9 +230,17 @@ final class ProjectSession {
         return Dictionary(uniqueKeysWithValues: decoded.compactMap { k, v in Tool(rawValue: k).map { ($0, v) } })
     }
 
+    @ObservationIgnored private var persistToolsTask: Task<Void, Never>?
+
+    /// Sliders change settings every frame; write them out once the hand rests instead.
     private func persistTools() {
-        let raw = Dictionary(uniqueKeysWithValues: toolSettings.map { ($0.key.rawValue, $0.value) })
-        if let data = try? JSONEncoder().encode(raw) { UserDefaults.standard.set(data, forKey: Self.toolsKey) }
+        persistToolsTask?.cancel()
+        persistToolsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            let raw = Dictionary(uniqueKeysWithValues: toolSettings.map { ($0.key.rawValue, $0.value) })
+            if let data = try? JSONEncoder().encode(raw) { UserDefaults.standard.set(data, forKey: Self.toolsKey) }
+        }
     }
 
     // MARK: Strokes, undo
@@ -245,6 +300,7 @@ final class ProjectSession {
     func metadataChanged() {
         metadataDirty = true
         scheduleSave()
+        refreshSounds()
     }
 
     private func pixelsChanged(_ uid: String) {
@@ -308,7 +364,7 @@ final class ProjectSession {
         return image
     }
 
-    private func updateAmbientTint() {
+    func updateAmbientTint() {
         guard let board = currentBoard else { return }
         Task {
             guard let image = await preview(for: board, maxPixel: 64) else { return }
@@ -350,6 +406,14 @@ final class ProjectSession {
     }
 
     // MARK: Saving
+
+    /// Saves everything now and drops any pending save, before the project's files move.
+    func saveForMove() async {
+        saveTask?.cancel()
+        while isSaving { try? await Task.sleep(for: .milliseconds(50)) }
+        await save()
+        saveTask?.cancel()
+    }
 
     func scheduleSave(after delay: Duration = .seconds(2)) {
         saveTask?.cancel()
@@ -399,6 +463,7 @@ final class ProjectSession {
         let snapshot = file
         let fileSize = engine?.fileSize ?? Geometry.canvasSize(aspectRatio: aspectRatio)
         let thumbSize = Geometry.thumbnailSize(aspectRatio: aspectRatio)
+        let store = store
         do {
             let writes = await Task.detached(priority: .utility) { () -> [ProjectStore.ImageWrite] in
                 var writes: [ProjectStore.ImageWrite] = []
@@ -417,6 +482,9 @@ final class ProjectSession {
                         }
                     }
                 }
+                // Boards never drawn on still need the files desktop checks for on open.
+                writes += BoardRenderer.missingDesktopFiles(file: snapshot, store: store,
+                                                            pending: Set(writes.map(\.filename)))
                 return writes
             }.value
             try await store.save(snapshot, images: writes)
