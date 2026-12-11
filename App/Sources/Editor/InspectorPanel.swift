@@ -63,7 +63,9 @@ struct InspectorPanel: View {
                     .padding(.vertical, 8)
                     .foregroundStyle(board.newShot ? Color.white : .primary)
                     .background(Capsule().fill(board.newShot ? Theme.tally : Color.primary.opacity(0.08)))
-                    .contentTransition(.symbolEffect(.replace))
+                    // Only the fill changes: a short fade, not the toggle's spring, so the label
+                    // and icon stay put as "New Shot" throughout.
+                    .animation(.easeOut(duration: 0.15), value: board.newShot)
             }
             .buttonStyle(.plain)
             .help("Start a new shot at this board")

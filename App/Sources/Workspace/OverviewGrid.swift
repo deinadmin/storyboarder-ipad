@@ -366,39 +366,45 @@ private struct TapFlashIcon: View {
     }
 }
 
-/// Behind the top bar in Boards: a blur that builds towards the top edge and a wash of the
-/// room's own color, so the title and the controls stay readable over boards scrolled under them.
-/// It ends where the first row of cards rests, so cards at rest are never blurred.
+/// Behind the top bar in Boards: boards scrolled under the title fade into the room itself, so
+/// the title and controls stay readable. The fade is the room background redrawn on top (its
+/// paper grain in light mode, its glow and vignette in dark mode), so it has no colour of its own
+/// to show as a band, and it eases out over a smooth curve rather than ending on an edge. A light
+/// blur under it softens what shows through. Its tail only just reaches the first row at rest.
 struct BoardsTopScrim: View {
-    /// From the top of the screen (status bar included) to where the first row rests.
-    var height: CGFloat = 116
-    @Environment(\.colorScheme) private var scheme
-
-    /// How far down each blur layer reaches, as a fraction of `height`. Every layer blurs what
-    /// the ones below it already blurred, so the blur deepens with each one towards the top.
-    private static let reaches: [Double] = [1, 0.82, 0.64]
+    /// The room behind Boards, as `RoomBackground` draws it.
+    var dim: Double
+    var tint: Color
+    /// From the top of the screen (status bar included) to where the fade has gone.
+    var height: CGFloat = 132
 
     var body: some View {
-        let wash = scheme == .dark ? Theme.stage : Theme.paper
-        ZStack {
-            ForEach(Self.reaches, id: \.self) { reach in
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                                 .init(color: .black, location: max(reach - 0.3, 0)),
-                                                 .init(color: .clear, location: reach)],
-                                         startPoint: .top, endPoint: .bottom))
-            }
-            // Strong down past the title's second line, then gone by the first row of cards.
-            LinearGradient(stops: [.init(color: wash.opacity(scheme == .dark ? 0.78 : 0.82), location: 0),
-                                   .init(color: wash.opacity(scheme == .dark ? 0.66 : 0.7), location: 0.62),
-                                   .init(color: wash.opacity(0), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
+        ZStack(alignment: .top) {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .frame(height: height)
+                .mask(Self.fade(peak: 1, hold: 0.3))
+            RoomBackground(dim: dim, tint: tint)
+                .mask(alignment: .top) {
+                    Self.fade(peak: 0.9, hold: 0.5).frame(height: height)
+                }
         }
-        .frame(height: height)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .ignoresSafeArea(edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// A mask at `peak` from the top down to `hold` (a fraction of the height), then easing to
+    /// nothing along a smoothstep, sampled finely enough that no step shows.
+    private static func fade(peak: Double, hold: Double) -> LinearGradient {
+        let steps = 12
+        let stops = (0 ... steps).map { i -> Gradient.Stop in
+            let t = Double(i) / Double(steps)
+            let eased = t * t * (3 - 2 * t)
+            return .init(color: .black.opacity(peak * (1 - eased)), location: hold + (1 - hold) * t)
+        }
+        return LinearGradient(stops: [.init(color: .black.opacity(peak), location: 0)] + stops,
+                              startPoint: .top, endPoint: .bottom)
     }
 }

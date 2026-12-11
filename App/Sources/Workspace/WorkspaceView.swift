@@ -194,7 +194,7 @@ struct WorkspaceView: View {
     var startLit = false
     @Environment(AppActions.self) private var actions
     @State private var lit = false
-    /// The device's own appearance. Leaving Play hands the window this explicitly rather than
+    /// The device's own appearance. Leaving Play or the Shot Generator hands the window this explicitly rather than
     /// clearing the override: a cleared override reads as light for a moment before iOS
     /// re-applies a dark system setting, which lit the room up mid-switch and then snapped it
     /// back dark just after the board had landed.
@@ -244,7 +244,7 @@ struct WorkspaceView: View {
             }
             if shown == .overview {
                 // Keeps the title readable over boards scrolled under the top bar.
-                BoardsTopScrim()
+                BoardsTopScrim(dim: dim, tint: session.ambientTint)
                     .transition(.opacity.animation(.easeInOut(duration: 0.3)))
             }
             if mounted.contains(.screening) {
@@ -281,9 +281,12 @@ struct WorkspaceView: View {
             }
         }
         .ignoresSafeArea(.keyboard)
-        .preferredColorScheme(shown == .screening ? .dark : systemScheme)
-        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
-            systemScheme = Self.deviceScheme      // appearance toggled in Control Center or Settings
+        // Play and the Shot Generator are always dark: the 3D world around the camera's frame is
+        // dimmed, and the glass over it reads best dark. Other modes follow the device.
+        .preferredColorScheme(shown == .screening || shown == .shotGenerator ? .dark : systemScheme)
+        // Appearance changed in Control Center or Settings: follow it at once, project open.
+        .onSystemAppearanceChange { scheme in
+            if systemScheme != scheme { systemScheme = scheme }
         }
         .onChange(of: session.mode) { old, new in
             fly(to: new)

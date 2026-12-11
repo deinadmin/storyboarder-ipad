@@ -35,6 +35,31 @@ final class SGViewport {
     private var ambientKey = -1.0
     var projectFolder: URL?
 
+    /// The live view is larger than the shot: the 3D world runs on past the camera's frame to
+    /// fill the screen. `shotRect` is that frame inside the view (centred in it), and the live
+    /// camera's field of view is widened by `overscan`, so inside the frame the picture is
+    /// exactly the shot. Snapshots are cropped back to it.
+    private(set) var shotRect: CGRect?
+    private var overscan: Float = 1
+    /// The active camera's own (shot) vertical field of view, in degrees.
+    private var shotFov: Float = 22.25
+
+    /// The live view's vertical field of view, in radians: the shot's, widened by the overscan.
+    var liveFieldOfView: Float { camera.camera.fieldOfViewInDegrees * .pi / 180 }
+
+    /// Places the shot's frame inside a live view of `size` (points).
+    func frameShot(_ rect: CGRect, in size: CGSize) {
+        guard rect.height > 1, size.height > 1 else { return }
+        shotRect = rect
+        overscan = Float(size.height / rect.height)
+        updateFieldOfView()
+    }
+
+    private func updateFieldOfView() {
+        let half = shotFov * .pi / 360
+        camera.camera.fieldOfViewInDegrees = 2 * atan(tan(half) * overscan) * 180 / .pi
+    }
+
     /// Rest-pose model matrices of each character, for framing and pose handles.
     private(set) var characterJoints: [String: (rig: CharacterRig, matrices: [simd_float4x4], world: simd_float4x4)] = [:]
 
@@ -243,7 +268,8 @@ final class SGViewport {
         if let cam = scene[scene.activeCamera] {
             camera.position = cam.position
             camera.orientation = cam.orientation
-            camera.camera.fieldOfViewInDegrees = Float(cam.fov)
+            shotFov = Float(cam.fov)
+            updateFieldOfView()
             camera.camera.near = 0.01
             camera.camera.far = 1000
         }
@@ -338,7 +364,17 @@ final class SGViewport {
         }
         setGizmosHidden(hidden)
         for n in nodes.values { n.setSelectionHidden(false) }
-        return image
+        return image.map(cropToShot)
+    }
+
+    /// The part of a whole-view snapshot the camera frames.
+    private func cropToShot(_ image: UIImage) -> UIImage {
+        guard let shot = shotRect, let cg = image.cgImage, let arView, arView.bounds.width > 0 else { return image }
+        let scale = CGFloat(cg.width) / arView.bounds.width
+        let crop = CGRect(x: shot.minX * scale, y: shot.minY * scale, width: shot.width * scale, height: shot.height * scale)
+            .integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        guard !crop.isEmpty, let cropped = cg.cropping(to: crop) else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
     }
 }
 

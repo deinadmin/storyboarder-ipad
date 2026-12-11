@@ -25,6 +25,16 @@ extension BoardLayout {
         let i = sgStageInsets
         return fit(CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)), aspect)
     }
+
+    /// The 3D world behind the Shot Generator: centred on the shot (a camera can't shift its
+    /// lens) and just large enough to reach every edge of the screen, safe areas included.
+    static func sgCanvas(around shot: CGRect, in size: CGSize, safeArea s: EdgeInsets) -> CGRect {
+        let screen = CGRect(x: -s.leading, y: -s.top, width: size.width + s.leading + s.trailing,
+                            height: size.height + s.top + s.bottom)
+        let halfW = max(shot.midX - screen.minX, screen.maxX - shot.midX)
+        let halfH = max(shot.midY - screen.minY, screen.maxY - shot.midY)
+        return CGRect(x: shot.midX - halfW, y: shot.midY - halfH, width: 2 * halfW, height: 2 * halfH).integral
+    }
 }
 
 extension BoardShadow {
@@ -32,9 +42,12 @@ extension BoardShadow {
     static let viewport = BoardShadow(black: 0.3, radius: 24, y: 10)
 }
 
-/// The Shot Generator's own picture: the 3D viewport, framed like the board. Until the 3D view is
-/// ready (the first visit builds it, about a second), and for a moment each time it comes back
-/// on screen, the board's own picture stands in for it, so the board that flew in never blinks.
+/// The Shot Generator's own picture: the 3D world fills the whole screen, and the active
+/// camera's frame sits in it, lit, where the board lands; the world around the frame is what
+/// the camera would see if its frame were larger, dimmed, and can be dragged like the shot.
+/// Until the 3D view is ready (the first visit builds it, about a second), and for a moment
+/// each time it comes back on screen, the board's own picture stands in for the frame, so the
+/// board that flew in never blinks.
 struct ShotGeneratorStage: View {
     @Environment(ProjectSession.self) private var session
     @Environment(\.colorScheme) private var scheme
@@ -50,15 +63,30 @@ struct ShotGeneratorStage: View {
     var body: some View {
         GeometryReader { geo in
             let rect = BoardLayout.shotGenerator(in: geo.size, aspect: session.aspectRatio)
+            let canvas = BoardLayout.sgCanvas(around: rect, in: geo.size, safeArea: geo.safeAreaInsets)
+            // The shot's frame in the 3D view's own coordinates.
+            let shot = rect.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
             let model = session.shotGenerator
             ZStack {
                 if !revealed, let board = session.currentBoard {
                     BoardImage(board: board, maxPixel: 2048)
+                        .frame(width: rect.width, height: rect.height)
+                        .clipShape(.rect(cornerRadius: Self.radius))
+                        .background {
+                            // Cast by a plain shape: shadowing the picture would cost an offscreen pass.
+                            let s = BoardShadow.viewport
+                            RoundedRectangle(cornerRadius: Self.radius)
+                                .fill(.white)
+                                .shadow(color: .black.opacity(s.black), radius: s.radius, y: s.y)
+                        }
+                        .position(x: rect.midX, y: rect.midY)
                 }
                 if let model {
-                    SGViewportView(model: model)
+                    SGViewportView(model: model, shot: shot, canvas: canvas.size)
+                        .overlay { SGShotFrame(shot: shot, radius: Self.radius) }
                         .overlay { SGPoseHandlesView() }
-                        .overlay { SGFrameGuides() }
+                        .frame(width: canvas.width, height: canvas.height)
+                        .position(x: canvas.midX, y: canvas.midY)
                         .opacity(revealed ? 1 : 0)
                         .allowsHitTesting(revealed && active)
                         .environment(model)
@@ -68,18 +96,9 @@ struct ShotGeneratorStage: View {
                         .padding(24)
                         .glassEffect(.regular, in: .circle)
                         .transition(.opacity)
+                        .position(x: rect.midX, y: rect.midY)
                 }
             }
-            .frame(width: rect.width, height: rect.height)
-            .clipShape(.rect(cornerRadius: Self.radius))
-            .background {
-                // Cast by a plain shape: shadowing the 3D view itself would cost an offscreen pass.
-                let s = BoardShadow.viewport
-                RoundedRectangle(cornerRadius: Self.radius)
-                    .fill(.white)
-                    .shadow(color: .black.opacity(s.black), radius: s.radius, y: s.y)
-            }
-            .position(x: rect.midX, y: rect.midY)
         }
         .opacity(flying ? 0 : 1)
         .animation(nil, value: flying)      // hand over to and from the flying picture instantly
@@ -450,6 +469,51 @@ private struct SGCameraStrip: View {
         .padding(.horizontal, 20)
         .frame(height: 50)
         .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
+/// The camera's frame in the full-screen 3D world. The world outside it is washed with the
+/// room's own colour (light paper in light mode, so the glass panels sit on a light ground; the
+/// dark stage in dark mode), and the frame casts the board's shadow onto that wash, so it reads
+/// as the board lying over the world it was cut from. Inside: the monitor's guides.
+struct SGShotFrame: View {
+    /// The frame, in this view's coordinates.
+    var shot: CGRect
+    var radius: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    /// How strongly the world outside the frame is washed: enough to keep the top bar's title
+    /// and the glass panels readable over it.
+    static func wash(_ scheme: ColorScheme) -> (color: Color, opacity: Double) {
+        scheme == .dark ? (Theme.stage, 0.6) : (Theme.paper, 0.62)
+    }
+
+    var body: some View {
+        let w = Self.wash(scheme)
+        Canvas { ctx, size in
+            let frame = Path(roundedRect: shot, cornerRadius: radius)
+            var outside = Path(CGRect(origin: .zero, size: size))
+            outside.addPath(frame)
+            ctx.fill(outside, with: .color(w.color.opacity(w.opacity)), style: FillStyle(eoFill: true))
+            // The board's own shadow, cast outward only: draw it under a filled frame, then
+            // cut the frame back out so the shot itself stays untouched.
+            let s = BoardShadow.viewport
+            ctx.drawLayer { layer in
+                layer.addFilter(.shadow(color: .black.opacity(scheme == .dark ? 0.6 : s.black), radius: s.radius, y: s.y))
+                layer.fill(frame, with: .color(.black))
+            }
+            ctx.blendMode = .clear
+            ctx.fill(frame, with: .color(.black))
+            ctx.blendMode = .normal
+            ctx.stroke(Path(roundedRect: shot.insetBy(dx: -0.5, dy: -0.5), cornerRadius: radius + 0.5),
+                       with: .color(scheme == .dark ? .white.opacity(0.25) : .black.opacity(0.12)), lineWidth: 1)
+        }
+        .overlay(alignment: .topLeading) {
+            SGFrameGuides()
+                .frame(width: shot.width, height: shot.height)
+                .offset(x: shot.minX, y: shot.minY)
+        }
+        .allowsHitTesting(false)
     }
 }
 

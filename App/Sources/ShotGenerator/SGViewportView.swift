@@ -13,6 +13,10 @@ import ShotKit
 /// - Twist: turn the selection; with nothing selected, orbit the camera around what it sees.
 struct SGViewportView: UIViewRepresentable {
     let model: ShotGeneratorModel
+    /// The camera's frame inside this view, and the view's size: the view runs on past the
+    /// shot to fill the screen (see `SGViewport.frameShot`).
+    var shot: CGRect
+    var canvas: CGSize
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
@@ -37,10 +41,13 @@ struct SGViewportView: UIViewRepresentable {
             g.delegate = c
             view.addGestureRecognizer(g)
         }
+        model.viewport.frameShot(shot, in: canvas)
         return view
     }
 
-    func updateUIView(_ uiView: ARView, context: Context) {}
+    func updateUIView(_ uiView: ARView, context: Context) {
+        model.viewport.frameShot(shot, in: canvas)
+    }
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -113,8 +120,7 @@ struct SGViewportView: UIViewRepresentable {
                 } else {
                     let dx = t.x - lastPan.x, dy = t.y - lastPan.y
                     // Grabbing the world: drag right turns the camera left, like moving a photo.
-                    let fov = (model.activeCamera?.fov ?? 22.25) * .pi / 180
-                    let perPoint = fov / Double(max(g.view?.bounds.height ?? 600, 1))
+                    let perPoint = Double(viewport.liveFieldOfView) / Double(max(g.view?.bounds.height ?? 600, 1))
                     model.look(dYaw: Double(dx) * perPoint, dTilt: Double(dy) * perPoint)
                 }
                 lastPan = t
