@@ -49,6 +49,11 @@ final class LensBarView: UIView {
     private let plain: UIHostingController<AnyView>
     private let tinted: UIHostingController<AnyView>
     private let tintMask = UIView()
+    /// The plain copy's mask: everything but the lens, so under the lens only the tinted copy
+    /// shows (with both drawn there, the plain labels' edges peek out around the tinted ones).
+    private let plainMask = CAShapeLayer()
+    /// Keeps `plainMask`'s hole on the tint mask while that moves, springs included.
+    private var maskLink: CADisplayLink?
     private let lens: UIView
     private let feedback = UISelectionFeedbackGenerator()
 
@@ -90,6 +95,9 @@ final class LensBarView: UIView {
         tintMask.backgroundColor = .black
         tintMask.layer.cornerCurve = .continuous
         self.tinted.view.mask = tintMask
+        plainMask.fillRule = .evenOdd
+        plainMask.fillColor = UIColor.black.cgColor
+        self.plain.view.layer.mask = plainMask
 
         // The lens below the content it lifts, as in UITabBar and UISegmentedControl.
         overlay.addSubview(lens)
@@ -128,6 +136,7 @@ final class LensBarView: UIView {
         plain.view.frame = bounds
         tinted.view.frame = bounds
         if finger == nil { settle(animated: false) }
+        updatePlainMask()
     }
 
     // MARK: Touch
@@ -214,6 +223,45 @@ final class LensBarView: UIView {
         } else {
             UIView.performWithoutAnimation(apply)
         }
+        trackPlainMask()
+    }
+
+    /// Cut the lens's current (on-screen) shape out of the plain copy.
+    private func updatePlainMask() {
+        let shown = tintMask.layer.presentation() ?? tintMask.layer
+        let rect = shown.frame
+        let path = UIBezierPath(rect: plain.view.bounds)
+        if !rect.isEmpty {
+            path.append(UIBezierPath(roundedRect: rect, cornerRadius: shown.cornerRadius))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        plainMask.frame = plain.view.bounds
+        plainMask.path = path.cgPath
+        CATransaction.commit()
+    }
+
+    private func trackPlainMask() {
+        updatePlainMask()
+        guard maskLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(maskTick))
+        link.add(to: .main, forMode: .common)
+        maskLink = link
+    }
+
+    @objc private func maskTick() {
+        updatePlainMask()
+        // Stop once the tint mask has come to rest and no finger is driving it.
+        if finger == nil, tintMask.layer.animationKeys()?.isEmpty ?? true {
+            maskLink?.invalidate()
+            maskLink = nil
+        }
+    }
+
+    override func removeFromSuperview() {
+        maskLink?.invalidate()
+        maskLink = nil
+        super.removeFromSuperview()
     }
 
     /// The choices' size, eased between neighbors as the lens passes from one to the next.

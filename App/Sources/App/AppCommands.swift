@@ -345,7 +345,7 @@ struct StoryboarderCommands: Commands {
             Divider()
             Toggle("Inspector", isOn: Binding(get: { session?.showInspector == true }, set: { on in
                 guard let drawing else { return }
-                withAnimation(Theme.morph) {
+                withAnimation(Theme.panel) {
                     drawing.showInspector = on
                     if on { script?.showPanel = false }
                 }
@@ -355,7 +355,7 @@ struct StoryboarderCommands: Commands {
             if let script {
                 Toggle("Script", isOn: Binding(get: { script.showPanel && session?.showInspector != true }, set: { on in
                     guard let session else { return }
-                    withAnimation(Theme.morph) {
+                    withAnimation(Theme.panel) {
                         script.showPanel = on
                         if on { session.showInspector = false }
                     }

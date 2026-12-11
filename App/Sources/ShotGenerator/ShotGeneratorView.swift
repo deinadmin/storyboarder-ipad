@@ -16,14 +16,37 @@ extension BoardLayout {
     static let sgInspectorInsets = EdgeInsets(top: 76, leading: 0, bottom: 16, trailing: 16)
 
     /// Room around the viewport for the add rail (left), the inspector (right), the top bar and
-    /// the camera strip.
-    static let sgStageInsets = EdgeInsets(top: 88, leading: 112, bottom: 92,
-                                          trailing: sgInspectorWidth + sgInspectorInsets.trailing + 28)
+    /// the camera strip. `sidebar` runs from 0 (closed: as much room on the right as on the
+    /// left) to 1 (open), so the layout can be sampled mid-transition.
+    static func sgStageInsets(sidebar: Double) -> EdgeInsets {
+        let closed: CGFloat = 112, open = sgInspectorWidth + sgInspectorInsets.trailing + 28
+        return EdgeInsets(top: 88, leading: 112, bottom: 92, trailing: closed + (open - closed) * sidebar)
+    }
 
     /// The 3D viewport: the board's frame, as large as the room around the chrome allows.
-    static func shotGenerator(in size: CGSize, aspect: Double) -> CGRect {
-        let i = sgStageInsets
+    static func shotGenerator(in size: CGSize, aspect: Double, sidebar: Double) -> CGRect {
+        let i = sgStageInsets(sidebar: sidebar)
         return fit(CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)), aspect)
+    }
+
+    /// The chrome's margin off the screen edges (the joystick's corner, the inspector).
+    static let sgEdge: CGFloat = 16
+
+    /// The camera strip's room: right of the joystick in the bottom-left corner, up to the
+    /// sidebar (or the screen edge once it is closed). The strip is centred in it.
+    static func sgStripInsets(sidebar: Bool) -> EdgeInsets {
+        let joystick = SGJoystick.width + 2 * sgEdge
+        let right = sidebar ? sgInspectorWidth + sgInspectorInsets.trailing + sgEdge : sgEdge
+        return EdgeInsets(top: 0, leading: joystick, bottom: sgEdge, trailing: right)
+    }
+
+    /// The size of the 3D view: large enough for the world to reach every edge of the screen
+    /// with the sidebar open or closed, so the view never resizes while the sidebar moves (only
+    /// its position and field of view follow the shot).
+    static func sgCanvasSize(in size: CGSize, aspect: Double, safeArea: EdgeInsets) -> CGSize {
+        let a = sgCanvas(around: shotGenerator(in: size, aspect: aspect, sidebar: 0), in: size, safeArea: safeArea)
+        let b = sgCanvas(around: shotGenerator(in: size, aspect: aspect, sidebar: 1), in: size, safeArea: safeArea)
+        return CGSize(width: max(a.width, b.width), height: max(a.height, b.height))
     }
 
     /// The 3D world behind the Shot Generator: centred on the shot (a camera can't shift its
@@ -62,43 +85,8 @@ struct ShotGeneratorStage: View {
 
     var body: some View {
         GeometryReader { geo in
-            let rect = BoardLayout.shotGenerator(in: geo.size, aspect: session.aspectRatio)
-            let canvas = BoardLayout.sgCanvas(around: rect, in: geo.size, safeArea: geo.safeAreaInsets)
-            // The shot's frame in the 3D view's own coordinates.
-            let shot = rect.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
-            let model = session.shotGenerator
-            ZStack {
-                if !revealed, let board = session.currentBoard {
-                    BoardImage(board: board, maxPixel: 2048)
-                        .frame(width: rect.width, height: rect.height)
-                        .clipShape(.rect(cornerRadius: Self.radius))
-                        .background {
-                            // Cast by a plain shape: shadowing the picture would cost an offscreen pass.
-                            let s = BoardShadow.viewport
-                            RoundedRectangle(cornerRadius: Self.radius)
-                                .fill(.white)
-                                .shadow(color: .black.opacity(s.black), radius: s.radius, y: s.y)
-                        }
-                        .position(x: rect.midX, y: rect.midY)
-                }
-                if let model {
-                    SGViewportView(model: model, shot: shot, canvas: canvas.size)
-                        .overlay { SGShotFrame(shot: shot, radius: Self.radius) }
-                        .overlay { SGPoseHandlesView() }
-                        .frame(width: canvas.width, height: canvas.height)
-                        .position(x: canvas.midX, y: canvas.midY)
-                        .opacity(revealed ? 1 : 0)
-                        .allowsHitTesting(revealed && active)
-                        .environment(model)
-                }
-                if model == nil || model?.saving == true {
-                    ProgressView().controlSize(.large)
-                        .padding(24)
-                        .glassEffect(.regular, in: .circle)
-                        .transition(.opacity)
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
+            SGStageLayout(sidebar: session.sgSidebar ? 1 : 0, size: geo.size, safeArea: geo.safeAreaInsets,
+                          active: active, revealed: revealed)
         }
         .opacity(flying ? 0 : 1)
         .animation(nil, value: flying)      // hand over to and from the flying picture instantly
@@ -116,6 +104,77 @@ struct ShotGeneratorStage: View {
             withAnimation(.easeOut(duration: 0.22)) { revealed = true }
         }
     }
+}
+
+/// The stage laid out for a sidebar position. `sidebar` is animatable, so while the sidebar
+/// slides the shot's frame, the 3D view's position and its field of view are all recomputed
+/// each frame from the very same spring value: the picture inside the frame stays exactly the
+/// shot and simply grows, and the world around it is only the extension.
+private struct SGStageLayout: View, Animatable {
+    @Environment(ProjectSession.self) private var session
+    var sidebar: Double
+    var size: CGSize
+    var safeArea: EdgeInsets
+    var active: Bool
+    var revealed: Bool
+
+    var animatableData: Double {
+        get { sidebar }
+        set { sidebar = newValue }
+    }
+
+    var body: some View {
+        let rect = BoardLayout.shotGenerator(in: size, aspect: session.aspectRatio, sidebar: sidebar)
+        let canvasSize = BoardLayout.sgCanvasSize(in: size, aspect: session.aspectRatio, safeArea: safeArea)
+        // Centred on the shot (a camera can't shift its lens).
+        let canvas = CGRect(x: rect.midX - canvasSize.width / 2, y: rect.midY - canvasSize.height / 2,
+                            width: canvasSize.width, height: canvasSize.height)
+        // The shot's frame in the 3D view's own coordinates.
+        let shot = rect.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+        let model = session.shotGenerator
+        // Refit the camera before the overlays below project through it.
+        let _ = model?.viewport.frameShot(shot, in: canvas.size)
+        ZStack {
+                if !revealed, let board = session.currentBoard {
+                    BoardImage(board: board, maxPixel: 2048)
+                        .frame(width: rect.width, height: rect.height)
+                        .clipShape(.rect(cornerRadius: ShotGeneratorStage.radius))
+                        .background {
+                            // Cast by a plain shape: shadowing the picture would cost an offscreen pass.
+                            let s = BoardShadow.viewport
+                            RoundedRectangle(cornerRadius: ShotGeneratorStage.radius)
+                                .fill(.white)
+                                .shadow(color: .black.opacity(s.black), radius: s.radius, y: s.y)
+                        }
+                        .position(x: rect.midX, y: rect.midY)
+                }
+                if let model {
+                    SGViewportView(model: model, shot: shot, canvas: canvas.size)
+                        .overlay { SGShotFrame(shot: shot, radius: ShotGeneratorStage.radius) }
+                        .overlay { SGObjectGizmo() }
+                        .overlay { SGPoseHandlesView() }
+                        .frame(width: canvas.width, height: canvas.height)
+                        .position(x: canvas.midX, y: canvas.midY)
+                        .opacity(revealed ? 1 : 0)
+                        .allowsHitTesting(revealed && active)
+                        .environment(model)
+                }
+                if model == nil || model?.saving == true {
+                    ProgressView().controlSize(.large)
+                        .padding(24)
+                        .glassEffect(.regular, in: .circle)
+                        .transition(.opacity)
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        .environment(\.sgShotFrame, shot)
+    }
+}
+
+extension EnvironmentValues {
+    /// The shot's frame inside the 3D view. Overlays that project into the view read it, so
+    /// they follow the view as it refits (e.g. while the sidebar slides).
+    @Entry var sgShotFrame: CGRect = .zero
 }
 
 /// The Shot Generator's chrome around the stage: add rail, inspector, camera strip and toasts.
@@ -137,13 +196,26 @@ struct ShotGeneratorChrome: View {
                     .padding(.leading, 16)
                     .transition(SlideOff(edge: .leading))
 
-                // The right column: the inspector, and under it the map, which keeps the whole
-                // viewport clear. Hiding the map gives the inspector its height back.
+                // The camera joystick, set into the bottom-left corner; the camera strip keeps
+                // to its right.
+                SGJoystick()
+                    .environment(model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(.leading, BoardLayout.sgEdge)
+                    .padding(.bottom, BoardLayout.sgEdge)
+                    .transition(SlideOff(edge: .leading))
+            }
+            // The right column: the inspector, and under it the map, which keeps the whole
+            // viewport clear. Hiding the map gives the inspector its height back. The top bar's
+            // sidebar button hides the whole column, and the viewport grows into its room.
+            if visible, session.sgSidebar, let model {
                 let i = BoardLayout.sgInspectorInsets
                 let panel = RoundedRectangle(cornerRadius: 26, style: .continuous)
                 VStack(spacing: 12) {
                     SGInspector(tab: $tab)
                         .frame(maxHeight: .infinity)
+                        .containerShape(panel)
+                        .clipShape(panel)
                         .glassEffect(.regular, in: panel)
                     if model.showPlan {
                         SGPlanView()
@@ -158,15 +230,18 @@ struct ShotGeneratorChrome: View {
                 .padding(.top, i.top).padding(.bottom, i.bottom).padding(.trailing, i.trailing)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .transition(SlideOff(edge: .trailing, distance: BoardLayout.sgInspectorWidth + 80))
-
-                // Centred under the viewport.
-                let s = BoardLayout.sgStageInsets
+            }
+            if visible, let model {
+                // Centred between the joystick and the sidebar (or the screen edge once the
+                // sidebar is closed); it glides with the sidebar's spring.
+                let s = BoardLayout.sgStripInsets(sidebar: session.sgSidebar)
                 SGCameraStrip()
                     .environment(model)
-                    .fixedSize()
+                    // Free to take the room it is offered: it drops its labels when that is short.
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.leading, s.leading).padding(.trailing, s.trailing)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, s.bottom)
                     .transition(SlideOff(edge: .bottom))
 
                 SGToast()
@@ -401,8 +476,40 @@ private struct SGAddRail: View {
 private struct SGCameraStrip: View {
     @Environment(ShotGeneratorModel.self) private var model
 
+    /// The strip's width with its labels, measured whenever it shows them.
+    @State private var fullWidth: CGFloat?
+    /// The room the chrome gives the strip.
+    @State private var available: CGFloat = .infinity
+
+    private static let inset: CGFloat = 20
+
     var body: some View {
-        @Bindable var model = model
+        // The full strip where it fits; where it doesn't (a smaller iPad with the sidebar open),
+        // Shot Size, Angle and Explore show only their icons. Decided from two measurements
+        // rather than ViewThatFits: that built and sized a second strip, and the two system
+        // sliders kept re-laying each other out, which hung the main thread. The full width is
+        // only taken while the labels show, so it never depends on the choice it drives.
+        let compact = (fullWidth ?? 0) + 2 * Self.inset > available
+        content(compact: compact)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                if !compact { fullWidth = w }
+            }
+            .padding(.horizontal, Self.inset)
+            .frame(height: 50)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+    }
+
+    private func label(_ title: String, _ icon: String, compact: Bool) -> some View {
+        Label(title, systemImage: icon)
+            .font(.system(size: compact ? 16 : 14, weight: .medium))
+            .labelStyle(StripLabelStyle(compact: compact))
+            .help(title)
+            .accessibilityLabel(title)
+    }
+
+    private func content(compact: Bool) -> some View {
         HStack(spacing: 14) {
             Menu {
                 ForEach(model.scene.cameras) { c in
@@ -446,7 +553,7 @@ private struct SGCameraStrip: View {
                     ForEach(SGShotSize.allCases) { s in Button(s.rawValue) { model.frame(size: s, angle: nil) } }
                 }
             } label: {
-                Label("Shot Size", systemImage: "person.crop.rectangle").font(.system(size: 14, weight: .medium))
+                label("Shot Size", "person.crop.rectangle", compact: compact)
             }
             .buttonStyle(.plain)
 
@@ -455,20 +562,31 @@ private struct SGCameraStrip: View {
                     ForEach(SGShotAngle.allCases) { a in Button(a.title) { model.frame(size: nil, angle: a) } }
                 }
             } label: {
-                Label("Angle", systemImage: "angle").font(.system(size: 14, weight: .medium))
+                label("Angle", "angle", compact: compact)
             }
             .buttonStyle(.plain)
 
             Divider().frame(height: 22)
 
             Button { model.exploring = true } label: {
-                Label("Explore", systemImage: "sparkles.rectangle.stack").font(.system(size: 14, weight: .medium))
+                label("Explore", "sparkles.rectangle.stack", compact: compact)
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 20)
-        .frame(height: 50)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .fixedSize()
+    }
+}
+
+/// Title and icon, or the icon alone when the camera strip is short of room.
+private struct StripLabelStyle: LabelStyle {
+    var compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            configuration.icon.frame(minWidth: 28, minHeight: 28).contentShape(.rect)
+        } else {
+            Label(configuration)
+        }
     }
 }
 

@@ -16,52 +16,36 @@ struct SGInspector: View {
     @Binding var tab: SGInspectorTab
 
     var body: some View {
-        VStack(spacing: 0) {
+        // The panel's content scrolls the full height, under a floating glass tab picker, so
+        // scrolled rows stay visible (softly refracted) behind it.
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                switch tab {
+                case .inspector: SGSelectionInspector()
+                case .scene: SGOutliner()
+                case .world: SGWorldInspector()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .safeAreaInset(edge: .top, spacing: 12) {
             Picker("Panel", selection: $tab) {
                 ForEach(SGInspectorTab.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            .padding(12)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    switch tab {
-                    case .inspector: SGSelectionInspector()
-                    case .scene: SGOutliner()
-                    case .world: SGWorldInspector()
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
-            }
-            .scrollIndicators(.hidden)
+            .padding(4)
+            // Concentric with the panel's corners (set as the container shape by the host).
+            .glassEffect(.regular.interactive(), in: ConcentricRectangle(corners: .concentric(minimum: 14), isUniform: true))
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
         }
     }
 }
 
 // MARK: - Controls
-
-/// A labelled slider with a live value, coalescing into one undo step per drag.
-struct SGSlider: View {
-    var title: String
-    var value: Double
-    var range: ClosedRange<Double>
-    var format: (Double) -> String = { String(format: "%.2f", $0) }
-    var step: Double? = nil
-    var set: (Double) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(.system(size: 13))
-                Spacer()
-                Text(format(value)).font(Theme.mono(12)).foregroundStyle(.secondary).monospacedDigit()
-            }
-            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: set), in: range)
-                .tint(Theme.tally)
-        }
-    }
-}
 
 struct SGSection<Content: View>: View {
     var title: String
@@ -78,9 +62,6 @@ struct SGSection<Content: View>: View {
     }
 }
 
-private func degrees(_ r: Double) -> String { String(format: "%.0f°", r * 180 / .pi) }
-private func metres(_ v: Double) -> String { String(format: "%.2f m", v) }
-private func percent(_ v: Double) -> String { String(format: "%.0f%%", v * 100) }
 
 /// Position fields shared by most objects.
 private struct SGPositionControls: View {
@@ -90,13 +71,13 @@ private struct SGPositionControls: View {
 
     var body: some View {
         SGSection(title: "Position") {
-            SGSlider(title: "X", value: object.x, range: (object.x - 5) ... (object.x + 5), format: metres) { v in
+            SGSlider(title: "X", value: object.x, range: nil, unit: .metres) { v in
                 model.update(object.id, coalesce: "x") { $0.x = v }
             }
-            SGSlider(title: "Y", value: object.y, range: (object.y - 5) ... (object.y + 5), format: metres) { v in
+            SGSlider(title: "Y", value: object.y, range: nil, unit: .metres) { v in
                 model.update(object.id, coalesce: "y") { $0.y = v }
             }
-            SGSlider(title: "Height", value: object.z, range: heightRange, format: metres) { v in
+            SGSlider(title: "Height", value: object.z, range: heightRange, unit: .metres) { v in
                 model.update(object.id, coalesce: "z") { $0.z = v }
             }
         }
@@ -213,7 +194,7 @@ struct SGCameraInspector: View {
                 .tint(Theme.tally)
         }
         SGSection(title: "Lens") {
-            SGSlider(title: "Focal Length", value: lens, range: 8 ... 300, format: { String(format: "%.0f mm", $0) }) { v in
+            SGSlider(title: "Focal Length", value: lens, range: 8 ... 300, unit: .millimetres) { v in
                 let fov = SGLens.fov(forFocalLength: v, aspect: model.aspect)
                 model.update(camera.id, coalesce: "lens") { $0.fov = fov }
             }
@@ -234,13 +215,13 @@ struct SGCameraInspector: View {
             Text(String(format: "Vertical FOV %.1f°", camera.fov)).font(Theme.mono(11)).foregroundStyle(.secondary)
         }
         SGSection(title: "Orientation") {
-            SGSlider(title: "Pan", value: camera.yaw, range: -.pi * 2 ... .pi * 2, format: degrees) { v in
+            SGSlider(title: "Pan", value: camera.yaw, range: -.pi * 2 ... .pi * 2, unit: .degrees) { v in
                 model.update(camera.id, coalesce: "yaw") { $0.yaw = v }
             }
-            SGSlider(title: "Tilt", value: camera.tilt, range: -.pi / 2 ... .pi / 2, format: degrees) { v in
+            SGSlider(title: "Tilt", value: camera.tilt, range: -.pi / 2 ... .pi / 2, unit: .degrees) { v in
                 model.update(camera.id, coalesce: "tilt") { $0.tilt = v }
             }
-            SGSlider(title: "Roll", value: camera.roll, range: -.pi / 4 ... .pi / 4, format: degrees) { v in
+            SGSlider(title: "Roll", value: camera.roll, range: -.pi / 4 ... .pi / 4, unit: .degrees) { v in
                 model.update(camera.id, coalesce: "roll") { $0.roll = v }
             }
         }
@@ -283,14 +264,14 @@ private struct SGObjectInspector: View {
         SGSection(title: "Size") {
             Toggle("Keep Proportions", isOn: $uniform).font(.system(size: 13)).tint(Theme.tally)
             if uniform {
-                SGSlider(title: "Scale", value: object.height, range: 0.05 ... 10, format: metres) { v in
+                SGSlider(title: "Scale", value: object.height, range: 0.05 ... 10, unit: .metres) { v in
                     let k = v / max(object.height, 0.001)
                     model.update(object.id, coalesce: "size") { o in o.width *= k; o.height = v; o.depth *= k }
                 }
             } else {
-                SGSlider(title: "Width", value: object.width, range: 0.05 ... 10, format: metres) { v in model.update(object.id, coalesce: "w") { $0.width = v } }
-                SGSlider(title: "Height", value: object.height, range: 0.05 ... 10, format: metres) { v in model.update(object.id, coalesce: "h") { $0.height = v } }
-                SGSlider(title: "Depth", value: object.depth, range: 0.05 ... 10, format: metres) { v in model.update(object.id, coalesce: "d") { $0.depth = v } }
+                SGSlider(title: "Width", value: object.width, range: 0.05 ... 10, unit: .metres) { v in model.update(object.id, coalesce: "w") { $0.width = v } }
+                SGSlider(title: "Height", value: object.height, range: 0.05 ... 10, unit: .metres) { v in model.update(object.id, coalesce: "h") { $0.height = v } }
+                SGSlider(title: "Depth", value: object.depth, range: 0.05 ... 10, unit: .metres) { v in model.update(object.id, coalesce: "d") { $0.depth = v } }
             }
         }
         SGRotationControls(object: object)
@@ -308,13 +289,13 @@ private struct SGRotationControls: View {
     var body: some View {
         let r = object.eulerRotation
         SGSection(title: "Rotation") {
-            SGSlider(title: "X", value: r.x, range: -.pi ... .pi, format: degrees) { v in
+            SGSlider(title: "X", value: r.x, range: -.pi ... .pi, unit: .degrees) { v in
                 model.update(object.id, coalesce: "rx") { o in var e = o.eulerRotation; e.x = v; o.eulerRotation = e }
             }
-            SGSlider(title: "Y", value: r.y, range: -.pi ... .pi, format: degrees) { v in
+            SGSlider(title: "Y", value: r.y, range: -.pi ... .pi, unit: .degrees) { v in
                 model.update(object.id, coalesce: "ry") { o in var e = o.eulerRotation; e.y = v; o.eulerRotation = e }
             }
-            SGSlider(title: "Z", value: r.z, range: -.pi ... .pi, format: degrees) { v in
+            SGSlider(title: "Z", value: r.z, range: -.pi ... .pi, unit: .degrees) { v in
                 model.update(object.id, coalesce: "rz") { o in var e = o.eulerRotation; e.z = v; o.eulerRotation = e }
             }
         }
@@ -329,16 +310,16 @@ private struct SGLightInspector: View {
 
     var body: some View {
         SGSection(title: "Light") {
-            SGSlider(title: "Intensity", value: light.intensity, range: 0 ... 2, format: percent) { v in model.update(light.id, coalesce: "i") { $0.intensity = v } }
-            SGSlider(title: "Angle", value: light.angle, range: 0.05 ... 1.57, format: degrees) { v in model.update(light.id, coalesce: "a") { $0.angle = v } }
-            SGSlider(title: "Distance", value: light.distance, range: 0.1 ... 30, format: metres) { v in model.update(light.id, coalesce: "d") { $0.distance = v } }
-            SGSlider(title: "Penumbra", value: light.penumbra, range: 0 ... 1, format: percent) { v in model.update(light.id, coalesce: "p") { $0.penumbra = v } }
-            SGSlider(title: "Decay", value: light.decay, range: 0 ... 2) { v in model.update(light.id, coalesce: "decay") { $0.decay = v } }
+            SGSlider(title: "Intensity", value: light.intensity, range: 0 ... 2, unit: .percent) { v in model.update(light.id, coalesce: "i") { $0.intensity = v } }
+            SGSlider(title: "Angle", value: light.angle, range: 0.05 ... 1.57, unit: .degrees) { v in model.update(light.id, coalesce: "a") { $0.angle = v } }
+            SGSlider(title: "Distance", value: light.distance, range: 0.1 ... 30, unit: .metres) { v in model.update(light.id, coalesce: "d") { $0.distance = v } }
+            SGSlider(title: "Penumbra", value: light.penumbra, range: 0 ... 1, unit: .percent) { v in model.update(light.id, coalesce: "p") { $0.penumbra = v } }
+            SGSlider(title: "Decay", value: light.decay, range: 0 ... 2, unit: .plain) { v in model.update(light.id, coalesce: "decay") { $0.decay = v } }
         }
         SGSection(title: "Aim") {
-            SGSlider(title: "Pan", value: light.yaw, range: -.pi * 2 ... .pi * 2, format: degrees) { v in model.update(light.id, coalesce: "yaw") { $0.yaw = v } }
-            SGSlider(title: "Tilt", value: light.tilt, range: -.pi ... .pi, format: degrees) { v in model.update(light.id, coalesce: "tilt") { $0.tilt = v } }
-            SGSlider(title: "Roll", value: light.roll, range: -.pi ... .pi, format: degrees) { v in model.update(light.id, coalesce: "roll") { $0.roll = v } }
+            SGSlider(title: "Pan", value: light.yaw, range: -.pi * 2 ... .pi * 2, unit: .degrees) { v in model.update(light.id, coalesce: "yaw") { $0.yaw = v } }
+            SGSlider(title: "Tilt", value: light.tilt, range: -.pi ... .pi, unit: .degrees) { v in model.update(light.id, coalesce: "tilt") { $0.tilt = v } }
+            SGSlider(title: "Roll", value: light.roll, range: -.pi ... .pi, unit: .degrees) { v in model.update(light.id, coalesce: "roll") { $0.roll = v } }
         }
         SGPositionControls(object: light)
     }
@@ -366,23 +347,23 @@ private struct SGVolumeInspector: View {
                     }
                 }
             }
-            SGSlider(title: "Number of Layers", value: Double(volume.numberOfLayers), range: 1 ... 12, format: { "\(Int($0))" }) { v in
+            SGSlider(title: "Number of Layers", value: Double(volume.numberOfLayers), range: 1 ... 12, unit: .count) { v in
                 model.update(volume.id, coalesce: "n") { $0.numberOfLayers = Int(v.rounded()) }
             }
-            SGSlider(title: "Layer Spacing", value: volume.distanceBetweenLayers, range: 0.1 ... 5, format: metres) { v in
+            SGSlider(title: "Layer Spacing", value: volume.distanceBetweenLayers, range: 0.1 ... 5, unit: .metres) { v in
                 model.update(volume.id, coalesce: "sp") { $0.distanceBetweenLayers = v }
             }
-            SGSlider(title: "Opacity", value: volume.opacity, range: 0 ... 1, format: percent) { v in model.update(volume.id, coalesce: "o") { $0.opacity = v } }
+            SGSlider(title: "Opacity", value: volume.opacity, range: 0 ... 1, unit: .percent) { v in model.update(volume.id, coalesce: "o") { $0.opacity = v } }
             ColorPicker("Color", selection: Binding(
                 get: { Color(uiColor: UIColor(rgb: volume.color)) },
                 set: { c in model.update(volume.id, coalesce: "c") { $0.color = UIColor(c).rgbInt } }
             ), supportsOpacity: false).font(.system(size: 13))
         }
         SGSection(title: "Size") {
-            SGSlider(title: "Width", value: volume.width, range: 0.1 ... 30, format: metres) { v in model.update(volume.id, coalesce: "w") { $0.width = v } }
-            SGSlider(title: "Height", value: volume.height, range: 0.1 ... 30, format: metres) { v in model.update(volume.id, coalesce: "h") { $0.height = v } }
-            SGSlider(title: "Depth", value: volume.depth, range: 0.1 ... 30, format: metres) { v in model.update(volume.id, coalesce: "d") { $0.depth = v } }
-            SGSlider(title: "Rotation", value: volume.yaw, range: -.pi ... .pi, format: degrees) { v in model.update(volume.id, coalesce: "yaw") { $0.yaw = v } }
+            SGSlider(title: "Width", value: volume.width, range: 0.1 ... 30, unit: .metres) { v in model.update(volume.id, coalesce: "w") { $0.width = v } }
+            SGSlider(title: "Height", value: volume.height, range: 0.1 ... 30, unit: .metres) { v in model.update(volume.id, coalesce: "h") { $0.height = v } }
+            SGSlider(title: "Depth", value: volume.depth, range: 0.1 ... 30, unit: .metres) { v in model.update(volume.id, coalesce: "d") { $0.depth = v } }
+            SGSlider(title: "Rotation", value: volume.yaw, range: -.pi ... .pi, unit: .degrees) { v in model.update(volume.id, coalesce: "yaw") { $0.yaw = v } }
         }
         SGPositionControls(object: volume)
     }
@@ -410,8 +391,8 @@ private struct SGImageInspector: View {
                     pick = nil
                 }
             }
-            SGSlider(title: "Size", value: image.height, range: 0.1 ... 10, format: metres) { v in model.update(image.id, coalesce: "h") { $0.height = v } }
-            SGSlider(title: "Opacity", value: image.opacity, range: 0 ... 1, format: percent) { v in model.update(image.id, coalesce: "o") { $0.opacity = v } }
+            SGSlider(title: "Size", value: image.height, range: 0.1 ... 10, unit: .metres) { v in model.update(image.id, coalesce: "h") { $0.height = v } }
+            SGSlider(title: "Opacity", value: image.opacity, range: 0 ... 1, unit: .percent) { v in model.update(image.id, coalesce: "o") { $0.opacity = v } }
             Toggle("Visible to Camera", isOn: Binding(get: { image.visibleToCam }, set: { v in model.update(image.id) { $0.visibleToCam = v } }))
                 .font(.system(size: 13)).tint(Theme.tally)
         }
@@ -432,10 +413,10 @@ private struct SGAttachableInspector: View {
                 ForEach(["Head", "Neck", "Spine2", "Spine1", "Hips", "LeftHand", "RightHand", "LeftForeArm", "RightForeArm", "LeftFoot", "RightFoot"], id: \.self) { Text($0).tag($0) }
             }
             .font(.system(size: 13))
-            SGSlider(title: "Size", value: attachable.size, range: 0.1 ... 3, format: percent) { v in model.update(attachable.id, coalesce: "s") { $0.size = v } }
-            SGSlider(title: "Offset X", value: attachable.x, range: -0.5 ... 0.5, format: metres) { v in model.update(attachable.id, coalesce: "x") { $0.x = v } }
-            SGSlider(title: "Offset Y", value: attachable.y, range: -0.5 ... 0.5, format: metres) { v in model.update(attachable.id, coalesce: "y") { $0.y = v } }
-            SGSlider(title: "Offset Z", value: attachable.z, range: -0.5 ... 0.5, format: metres) { v in model.update(attachable.id, coalesce: "z") { $0.z = v } }
+            SGSlider(title: "Size", value: attachable.size, range: 0.1 ... 3, unit: .percent) { v in model.update(attachable.id, coalesce: "s") { $0.size = v } }
+            SGSlider(title: "Offset X", value: attachable.x, range: -0.5 ... 0.5, unit: .metres) { v in model.update(attachable.id, coalesce: "x") { $0.x = v } }
+            SGSlider(title: "Offset Y", value: attachable.y, range: -0.5 ... 0.5, unit: .metres) { v in model.update(attachable.id, coalesce: "y") { $0.y = v } }
+            SGSlider(title: "Offset Z", value: attachable.z, range: -0.5 ... 0.5, unit: .metres) { v in model.update(attachable.id, coalesce: "z") { $0.z = v } }
         }
         SGRotationControls(object: attachable)
     }
@@ -522,23 +503,23 @@ private struct SGWorldInspector: View {
             ), supportsOpacity: false)
             Toggle("Room", isOn: Binding(get: { w.roomVisible }, set: { v in model.updateWorld { $0.roomVisible = v } })).tint(Theme.tally)
             if w.roomVisible {
-                SGSlider(title: "Room Width", value: w.roomWidth, range: 1 ... 50, format: metres) { v in model.updateWorld(coalesce: "rw") { $0.roomWidth = v } }
-                SGSlider(title: "Room Length", value: w.roomLength, range: 1 ... 50, format: metres) { v in model.updateWorld(coalesce: "rl") { $0.roomLength = v } }
-                SGSlider(title: "Room Height", value: w.roomHeight, range: 1 ... 20, format: metres) { v in model.updateWorld(coalesce: "rh") { $0.roomHeight = v } }
+                SGSlider(title: "Room Width", value: w.roomWidth, range: 1 ... 50, unit: .metres) { v in model.updateWorld(coalesce: "rw") { $0.roomWidth = v } }
+                SGSlider(title: "Room Length", value: w.roomLength, range: 1 ... 50, unit: .metres) { v in model.updateWorld(coalesce: "rl") { $0.roomLength = v } }
+                SGSlider(title: "Room Height", value: w.roomHeight, range: 1 ... 20, unit: .metres) { v in model.updateWorld(coalesce: "rh") { $0.roomHeight = v } }
             }
         }
         .font(.system(size: 13))
         SGSection(title: "Lighting") {
-            SGSlider(title: "Ambient", value: w.ambientIntensity, range: 0 ... 1, format: percent) { v in model.updateWorld(coalesce: "amb") { $0.ambientIntensity = v } }
-            SGSlider(title: "Sun", value: w.directionalIntensity, range: 0 ... 1, format: percent) { v in model.updateWorld(coalesce: "sun") { $0.directionalIntensity = v } }
-            SGSlider(title: "Sun Direction", value: w.directionalRotation, range: -.pi ... .pi, format: degrees) { v in model.updateWorld(coalesce: "sunr") { $0.directionalRotation = v } }
-            SGSlider(title: "Sun Height", value: w.directionalTilt, range: -.pi ... .pi, format: degrees) { v in model.updateWorld(coalesce: "sunt") { $0.directionalTilt = v } }
+            SGSlider(title: "Ambient", value: w.ambientIntensity, range: 0 ... 1, unit: .percent) { v in model.updateWorld(coalesce: "amb") { $0.ambientIntensity = v } }
+            SGSlider(title: "Sun", value: w.directionalIntensity, range: 0 ... 1, unit: .percent) { v in model.updateWorld(coalesce: "sun") { $0.directionalIntensity = v } }
+            SGSlider(title: "Sun Direction", value: w.directionalRotation, range: -.pi ... .pi, unit: .degrees) { v in model.updateWorld(coalesce: "sunr") { $0.directionalRotation = v } }
+            SGSlider(title: "Sun Height", value: w.directionalTilt, range: -.pi ... .pi, unit: .degrees) { v in model.updateWorld(coalesce: "sunt") { $0.directionalTilt = v } }
         }
         SGSection(title: "Fog") {
             Toggle("Fog", isOn: Binding(get: { w.fogVisible }, set: { v in model.updateWorld { $0.fogVisible = v } }))
                 .font(.system(size: 13)).tint(Theme.tally)
             if w.fogVisible {
-                SGSlider(title: "Distance", value: w.fogFar, range: 5 ... 200, format: metres) { v in model.updateWorld(coalesce: "fog") { $0.fogFar = v } }
+                SGSlider(title: "Distance", value: w.fogFar, range: 5 ... 200, unit: .metres) { v in model.updateWorld(coalesce: "fog") { $0.fogFar = v } }
             }
         }
         SGSection(title: "Environment") {
@@ -547,10 +528,10 @@ private struct SGWorldInspector: View {
                 Toggle("Visible", isOn: Binding(get: { w.environmentVisible }, set: { v in model.updateWorld { $0.environmentVisible = v } })).tint(Theme.tally)
                 Toggle("Grayscale", isOn: Binding(get: { w.environmentGrayscale }, set: { v in model.updateWorld { $0.environmentGrayscale = v } })).tint(Theme.tally)
                 SGSlider(title: "Scale", value: w.environmentScale, range: 0.05 ... 10) { v in model.updateWorld(coalesce: "es") { $0.environmentScale = v } }
-                SGSlider(title: "Rotation", value: w.environmentRotation, range: -.pi ... .pi, format: degrees) { v in model.updateWorld(coalesce: "er") { $0.environmentRotation = v } }
-                SGSlider(title: "X", value: w.environmentPosition.x, range: -20 ... 20, format: metres) { v in model.updateWorld(coalesce: "ex") { $0.environmentPosition.x = v } }
-                SGSlider(title: "Y", value: w.environmentPosition.y, range: -20 ... 20, format: metres) { v in model.updateWorld(coalesce: "ey") { $0.environmentPosition.y = v } }
-                SGSlider(title: "Height", value: w.environmentPosition.z, range: -10 ... 10, format: metres) { v in model.updateWorld(coalesce: "ez") { $0.environmentPosition.z = v } }
+                SGSlider(title: "Rotation", value: w.environmentRotation, range: -.pi ... .pi, unit: .degrees) { v in model.updateWorld(coalesce: "er") { $0.environmentRotation = v } }
+                SGSlider(title: "X", value: w.environmentPosition.x, range: -20 ... 20, unit: .metres) { v in model.updateWorld(coalesce: "ex") { $0.environmentPosition.x = v } }
+                SGSlider(title: "Y", value: w.environmentPosition.y, range: -20 ... 20, unit: .metres) { v in model.updateWorld(coalesce: "ey") { $0.environmentPosition.y = v } }
+                SGSlider(title: "Height", value: w.environmentPosition.z, range: -10 ... 10, unit: .metres) { v in model.updateWorld(coalesce: "ez") { $0.environmentPosition.z = v } }
                 Button("Remove Environment", role: .destructive) { model.updateWorld { $0.environmentFile = nil } }
                     .buttonStyle(.bordered).controlSize(.small)
             }

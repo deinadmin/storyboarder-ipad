@@ -41,6 +41,9 @@ struct WorkspaceTopBar: View {
                     if mode == .shotGenerator {
                         SGBoardPicker()
                             .transition(.opacity)
+                    } else if mode == .overview, let script {
+                        ScenePickerButton(title: "SCENE \(script.sceneIndex + 1)")
+                            .transition(.opacity)
                     } else {
                         Text(positionLine)
                             .contentTransition(.numericText())
@@ -184,7 +187,7 @@ struct EditorActions: View {
 
                     if let script {
                         iconButton("text.page", "Script", enabled: true, active: script.showPanel && !session.showInspector) {
-                            withAnimation(Theme.morph) {
+                            withAnimation(Theme.panel) {
                                 script.showPanel = !(script.showPanel && !session.showInspector)
                                 if script.showPanel { session.showInspector = false }
                             }
@@ -193,7 +196,7 @@ struct EditorActions: View {
                     }
 
                     iconButton("slider.horizontal.3", "Inspector", enabled: true, active: session.showInspector) {
-                        withAnimation(Theme.morph) {
+                        withAnimation(Theme.panel) {
                             session.showInspector.toggle()
                             if session.showInspector { script?.showPanel = false }
                         }
@@ -221,6 +224,12 @@ struct EditorActions: View {
                         Task { await shot?.saveToBoard() }
                     }
                     .modeCapsule(tint: Theme.tally)
+
+                    iconButton("sidebar.right", session.sgSidebar ? "Hide Sidebar" : "Show Sidebar",
+                               enabled: true, active: session.sgSidebar) {
+                        withAnimation(Theme.panel) { session.sgSidebar.toggle() }
+                    }
+                    .modeGlass()
                 }
             }
         }

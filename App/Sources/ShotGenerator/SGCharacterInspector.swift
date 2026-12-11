@@ -82,15 +82,15 @@ private struct SGBodyPage: View {
                 }
         }
         SGSection(title: "Proportions") {
-            SGSlider(title: "Height", value: character.height, range: 0.3 ... 2.5, format: { String(format: "%.0f cm · %@", $0 * 100, Self.feet($0)) }) { v in
+            SGSlider(title: "Height", value: character.height, range: 0.3 ... 2.5, unit: .metres, format: { String(format: "%.0f cm · %@", $0 * 100, Self.feet($0)) }) { v in
                 model.update(character.id, coalesce: "height") { $0.height = v }
             }
-            SGSlider(title: "Head", value: character.headScale, range: 0.8 ... 1.2, format: { String(format: "%.0f%%", $0 * 100) }) { v in
+            SGSlider(title: "Head", value: character.headScale, range: 0.8 ... 1.2, unit: .percent) { v in
                 model.update(character.id, coalesce: "head") { $0.headScale = v }
             }
             let morphs = character.morphTargets
             ForEach(info?.morphTargets ?? [], id: \.self) { key in
-                SGSlider(title: Self.morphTitle(key), value: morphs[key] ?? 0, range: 0 ... 1, format: { String(format: "%.0f%%", $0 * 100) }) { v in
+                SGSlider(title: Self.morphTitle(key), value: morphs[key] ?? 0, range: 0 ... 1, unit: .percent) { v in
                     model.update(character.id, coalesce: "morph.\(key)") { o in var m = o.morphTargets; m[key] = v; o.morphTargets = m }
                 }
             }
@@ -102,7 +102,7 @@ private struct SGBodyPage: View {
                     set: { c in model.update(character.id, coalesce: "tint") { $0.tintColor = UIColor(c).hexString } }
                 ), supportsOpacity: false).labelsHidden()
             }
-            SGSlider(title: "Rotation", value: character.yaw, range: -.pi ... .pi, format: { String(format: "%.0f°", $0 * 180 / .pi) }) { v in
+            SGSlider(title: "Rotation", value: character.yaw, range: -.pi ... .pi, unit: .degrees) { v in
                 model.update(character.id, coalesce: "yaw") { $0.yaw = v }
             }
         }
@@ -150,7 +150,7 @@ private struct SGPosePage: View {
         @Bindable var model = model
         SGSection(title: "Posing") {
             Toggle("Show Joint Handles", isOn: $model.posing).font(.system(size: 13)).tint(Theme.tally)
-            Text("Drag a joint in the view to pose with IK. Tap a joint to fine-tune its rotation.")
+            Text("Drag a joint in the view to pose with IK. Tap a joint for rotation rings: drag a ring to turn the bone about that axis.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
             if let bone = model.selectedBone {
                 SGBoneControls(character: character, bone: bone)
@@ -224,7 +224,7 @@ private struct SGBoneControls: View {
                 Button("Done") { model.selectedBone = nil }.font(.system(size: 13))
             }
             ForEach(0 ..< 3) { axis in
-                SGSlider(title: ["X", "Y", "Z"][axis], value: r[axis], range: -.pi ... .pi, format: { String(format: "%.0f°", $0 * 180 / .pi) }) { v in
+                SGSlider(title: ["X", "Y", "Z"][axis], value: r[axis], range: -.pi ... .pi, unit: .degrees) { v in
                     var next = r; next[axis] = v
                     model.setBone(bone, of: character.id, rotation: next, coalesce: "bone.\(bone).\(axis)")
                 }
@@ -350,31 +350,69 @@ struct SGObjectLibrary: View {
     @State private var importing = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                TextField("Search objects", text: $search).textFieldStyle(.roundedBorder)
-                Button("Import…", systemImage: "square.and.arrow.down") { importing = true }
-                    .buttonStyle(.bordered)
-            }
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 12) {
-                    ForEach(objects) { o in
-                        SGTile(title: o.name) { pick(o.id) } content: {
-                            if o.id == "box" {
-                                Image(systemName: "cube").font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
-                            } else {
-                                SGFileThumbnail(url: model.library.thumbnailURL(o.id, type: .object))
-                            }
+        // The grid fills the whole popover and scrolls under a floating glass header, so the
+        // models stay visible (softly refracted) behind the search field and Import button.
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 12) {
+                ForEach(objects) { o in
+                    SGTile(title: o.name) { pick(o.id) } content: {
+                        if o.id == "box" {
+                            Image(systemName: "cube").font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
+                        } else {
+                            SGFileThumbnail(url: model.library.thumbnailURL(o.id, type: .object))
                         }
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
         }
-        .padding(16)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .safeAreaInset(edge: .top, spacing: 12) { header }
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "glb") ?? .data]) { r in
             guard case .success(let url) = r else { return }
             if let rel = model.copyIntoProject(url, folder: "models/objects") { pick(rel) }
         }
+    }
+
+    /// Search field and Import button as glass pills. Their corners are concentric with the
+    /// popover's: each pill's radius is the popover's corner radius minus the inset to it.
+    private var header: some View {
+        let pill = ConcentricRectangle(corners: .concentric(minimum: 22), isUniform: true)
+        return GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search objects", text: $search)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    if !search.isEmpty {
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .font(.system(size: 16))
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .glassEffect(.regular.interactive(), in: pill)
+
+                Button { importing = true } label: {
+                    Label("Import", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.tally)
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .contentShape(pill)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: pill)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
     }
 
     private var objects: [SGModelInfo] {

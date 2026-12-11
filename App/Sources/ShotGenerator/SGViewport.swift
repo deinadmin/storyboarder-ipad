@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import QuartzCore
 import RealityKit
 import UIKit
 import simd
@@ -46,6 +48,85 @@ final class SGViewport {
 
     /// The live view's vertical field of view, in radians: the shot's, widened by the overscan.
     var liveFieldOfView: Float { camera.camera.fieldOfViewInDegrees * .pi / 180 }
+
+    // MARK: camera flight
+
+    /// The camera the view looks through, and its pose as the scene has it now.
+    private var activeCameraID: String?
+    private var cameraTarget: (position: SIMD3<Float>, orientation: simd_quatf, fov: Float)?
+    /// Switching cameras flies the view from where it was to the new camera instead of cutting.
+    private var cameraFlight: (position: SIMD3<Float>, orientation: simd_quatf, fov: Float, start: CFTimeInterval, from: String)?
+    /// How far the current flight has come (0...1, eased).
+    private var flightProgress: Float = 0
+    private var lastScene: SGScene?
+
+    /// The camera whose body is left out of the picture, as we are inside it. Mid-flight both
+    /// show: the camera we leave appears once we are clear of it, and the one we head for
+    /// disappears only as we arrive inside it.
+    private var hiddenCamera: String? {
+        guard let flight = cameraFlight else { return activeCameraID }
+        if flightProgress < 0.1 { return flight.from }
+        if flightProgress > 0.9 { return activeCameraID }
+        return nil
+    }
+
+    /// Shows or hides the two cameras' bodies as the flight passes through them.
+    private func updateCameraBodies(_ ids: [String?]) {
+        guard let scene = lastScene else { return }
+        let hidden = hiddenCamera
+        for case let id? in ids {
+            guard let o = scene[id], let node = nodes[id] else { continue }
+            node.entity.isEnabled = o.visible && id != hidden
+        }
+    }
+    private var flightUpdates: Cancellable?
+    static let flightDuration: CFTimeInterval = 0.6
+    /// Called on every frame of a flight, so overlays that project through the camera follow it.
+    var onCameraMoved: (() -> Void)?
+
+    private func placeCamera(_ position: SIMD3<Float>, _ orientation: simd_quatf, fov: Float) {
+        camera.position = position
+        camera.orientation = orientation
+        shotFov = fov
+        updateFieldOfView()
+    }
+
+    private func startFlight(from previous: String) {
+        // Retargeted mid-flight: the camera we were heading for is the one we now leave.
+        cameraFlight = (camera.position, camera.orientation, shotFov, CACurrentMediaTime(), previous)
+        flightProgress = 0
+        guard flightUpdates == nil else { return }
+        // Stepped from RealityKit's own frame update, so every rendered frame has a fresh pose.
+        flightUpdates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stepFlight() }
+        }
+    }
+
+    private func stepFlight() {
+        guard let flight = cameraFlight, let target = cameraTarget else { finishFlight(); return }
+        let t = min(1, (CACurrentMediaTime() - flight.start) / Self.flightDuration)
+        // Ease in and out (smootherstep): the move starts and lands gently.
+        let e = Float(t * t * t * (t * (t * 6 - 15) + 10))
+        let before = hiddenCamera
+        flightProgress = e
+        if hiddenCamera != before { updateCameraBodies([flight.from, activeCameraID]) }
+        placeCamera(simd_mix(flight.position, target.position, SIMD3(repeating: e)),
+                    simd_slerp(flight.orientation, target.orientation, e),
+                    fov: flight.fov + (target.fov - flight.fov) * e)
+        onCameraMoved?()
+        if t >= 1 { finishFlight() }
+    }
+
+    private func finishFlight() {
+        let from = cameraFlight?.from
+        cameraFlight = nil
+        flightProgress = 0
+        updateCameraBodies([from, activeCameraID])
+        flightUpdates?.cancel()
+        flightUpdates = nil
+        if let target = cameraTarget { placeCamera(target.position, target.orientation, fov: target.fov) }
+        onCameraMoved?()
+    }
 
     /// Places the shot's frame inside a live view of `size` (points).
     func frameShot(_ rect: CGRect, in size: CGSize) {
@@ -252,6 +333,16 @@ final class SGViewport {
             nodes[id] = nil
             characterJoints[id] = nil
         }
+        // A different camera: fly there (only once the view is on screen to watch it). Started
+        // before the objects update, so they already know which camera body to leave out.
+        if scene[scene.activeCamera] != nil {
+            if let previous = activeCameraID, previous != scene.activeCamera, arView.window != nil {
+                startFlight(from: previous)
+            }
+            activeCameraID = scene.activeCamera
+        }
+        lastScene = scene
+
         // Characters first, so attachables can find their bones.
         let ordered = scene.all.sorted { ($0.type == .attachable ? 1 : 0) < ($1.type == .attachable ? 1 : 0) }
         for object in ordered {
@@ -262,14 +353,15 @@ final class SGViewport {
                 return n
             }()
             node.update(object, viewport: self, selected: selection.contains(object.id) || (object.group.map(selection.contains) ?? false),
-                        shading: shading, force: shadingChanged, activeCamera: scene.activeCamera, hideGizmos: hiddenGizmos || gizmosHidden)
+                        shading: shading, force: shadingChanged, activeCamera: hiddenCamera ?? "", hideGizmos: hiddenGizmos || gizmosHidden)
         }
 
         if let cam = scene[scene.activeCamera] {
-            camera.position = cam.position
-            camera.orientation = cam.orientation
-            shotFov = Float(cam.fov)
-            updateFieldOfView()
+            cameraTarget = (cam.position, cam.orientation, Float(cam.fov))
+            // Mid-flight the flight places the camera, heading for the (possibly moving) target.
+            if cameraFlight == nil {
+                placeCamera(cam.position, cam.orientation, fov: Float(cam.fov))
+            }
             camera.camera.near = 0.01
             camera.camera.far = 1000
         }
@@ -288,6 +380,15 @@ final class SGViewport {
     func boneWorld(character id: String, bone: String) -> simd_float4x4? {
         guard let c = characterJoints[id], let i = c.rig.jointIndex[bone] else { return nil }
         return c.world * c.matrices[i]
+    }
+
+    /// Where an object's move/rotate gizmo sits: the middle of what it draws, carried with the
+    /// object as it moves and turns.
+    func gizmoCenter(_ id: String) -> SIMD3<Float>? {
+        guard let e = nodes[id]?.entity else { return nil }
+        let b = e.visualBounds(relativeTo: e)
+        let local = b.isEmpty || !b.center.x.isFinite ? .zero : b.center
+        return (e.transformMatrix(relativeTo: nil) * SIMD4(local, 1)).xyz
     }
 
     // MARK: hit testing
@@ -352,6 +453,8 @@ final class SGViewport {
     #endif
 
     func snapshot() async -> UIImage? {
+        // A shot is always rendered from where the camera is, never from mid-flight.
+        if cameraFlight != nil { finishFlight() }
         let hidden = gizmosHidden
         setGizmosHidden(true)
         for n in nodes.values { n.setSelectionHidden(true) }

@@ -66,7 +66,12 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
     private var selectionGestureStart: (transform: CGAffineTransform, anchor: CGPoint)?
     private var displayLink: CADisplayLink?
     private var needsRender = true
-    private var viewportAnimation: (from: (CGFloat, CGPoint, CGFloat), to: (CGFloat, CGPoint, CGFloat), start: CFTimeInterval, duration: CFTimeInterval)?
+    private var viewportAnimation: ViewportAnimation?
+
+    /// The spring the viewport moves on when it is refitted (e.g. a side panel opening). Set it
+    /// to the same response and damping as the SwiftUI spring that moves the chrome, so the
+    /// board and the panel travel as one.
+    public var viewportSpring = (response: 0.38, dampingFraction: 0.9)
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -172,7 +177,14 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
 
     private func setViewport(scale s: CGFloat, center c: CGPoint, rotation r: CGFloat, animated: Bool) {
         if animated {
-            viewportAnimation = ((viewScale, viewCenter, viewRotation), (s, c, r), CACurrentMediaTime(), 0.42)
+            // Retargeting mid-flight keeps the current velocity, like a SwiftUI spring does.
+            let now = CACurrentMediaTime()
+            let velocity = viewportAnimation?.state(at: now).velocity ?? [0, 0, 0, 0]
+            viewportAnimation = ViewportAnimation(
+                target: [s, c.x, c.y, r],
+                displacement: [viewScale - s, viewCenter.x - c.x, viewCenter.y - c.y, viewRotation - r],
+                velocity: velocity, start: now,
+                response: viewportSpring.response, damping: viewportSpring.dampingFraction)
         } else {
             viewportAnimation = nil
             viewScale = s; viewCenter = c; viewRotation = r
@@ -427,13 +439,13 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
 
     fileprivate func tick() {
         if let anim = viewportAnimation {
-            let t = min(1, (CACurrentMediaTime() - anim.start) / anim.duration)
-            let e = CGFloat(1 - pow(1 - t, 3)) // ease-out cubic
-            viewScale = anim.from.0 + (anim.to.0 - anim.from.0) * e
-            viewCenter = CGPoint(x: anim.from.1.x + (anim.to.1.x - anim.from.1.x) * e, y: anim.from.1.y + (anim.to.1.y - anim.from.1.y) * e)
-            viewRotation = anim.from.2 + (anim.to.2 - anim.from.2) * e
+            // Sample at the frame's presentation time, as Core Animation does for the chrome.
+            let now = displayLink.map { $0.targetTimestamp } ?? CACurrentMediaTime()
+            let state = anim.state(at: now)
+            let v = state.done ? anim.target : state.value
+            viewScale = v[0]; viewCenter = CGPoint(x: v[1], y: v[2]); viewRotation = v[3]
             onViewportChange?(canvasToView)
-            if t >= 1 { viewportAnimation = nil }
+            if state.done { viewportAnimation = nil }
             needsRender = true
         }
         if needsRender { renderNow() }
@@ -462,6 +474,46 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
         enc.endEncoding()
         cb.present(drawable)
         cb.commit()
+    }
+}
+
+/// A damped spring (unit mass, SwiftUI's response/dampingFraction parameterisation) over the
+/// viewport's scale, centre x/y and rotation, solved in closed form so every frame lands
+/// exactly where SwiftUI's spring would be at that time.
+private struct ViewportAnimation {
+    var target: [CGFloat]
+    var displacement: [CGFloat]
+    var velocity: [CGFloat]
+    var start: CFTimeInterval
+    var response: Double
+    var damping: Double
+
+    func state(at time: CFTimeInterval) -> (value: [CGFloat], velocity: [CGFloat], done: Bool) {
+        let t = max(0, time - start)
+        let w0 = 2 * Double.pi / max(0.01, response)
+        let z = max(0.01, damping)
+        let decay = exp(-z * w0 * t)
+        var value = target, vel = target
+        var settled = true
+        for i in target.indices {
+            let x0 = Double(displacement[i]), v0 = Double(velocity[i])
+            let x: Double, v: Double
+            if z < 1 {
+                let wd = w0 * (1 - z * z).squareRoot()
+                let c = cos(wd * t), s = sin(wd * t)
+                x = decay * (x0 * c + (v0 + z * w0 * x0) / wd * s)
+                v = decay * (v0 * c - (w0 * w0 * x0 + z * w0 * v0) / wd * s)
+            } else {
+                x = decay * (x0 + (v0 + w0 * x0) * t)
+                v = decay * (v0 - w0 * (v0 + w0 * x0) * t)
+            }
+            value[i] = target[i] + CGFloat(x)
+            vel[i] = CGFloat(v)
+            // Settled once it's within a hundredth of a point (or of a scale/radian step) and still.
+            let scale = i == 0 || i == 3 ? 0.0001 : 0.01
+            if abs(x) > scale || abs(v) > scale * 10 { settled = false }
+        }
+        return (value, vel, settled)
     }
 }
 

@@ -159,6 +159,10 @@ struct SceneCard: View {
     /// nil: not storyboarded yet.
     var boards: Int?
     var current: Bool
+    /// Fill the offered width (a grid cell) at the card's proportions, rather than its fixed size.
+    var fills = false
+
+    private static let size = CGSize(width: 164, height: 112)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -186,7 +190,9 @@ struct SceneCard: View {
         }
         .foregroundStyle(.white)
         .padding(11)
-        .frame(width: 164, height: 112, alignment: .topLeading)
+        .frame(width: fills ? nil : Self.size.width, height: fills ? nil : Self.size.height, alignment: .topLeading)
+        .frame(maxWidth: fills ? .infinity : nil, maxHeight: fills ? .infinity : nil, alignment: .topLeading)
+        .aspectRatio(fills ? Self.size.width / Self.size.height : nil, contentMode: .fit)
         .background(SceneColor.gradient(locationIndex), in: .rect(cornerRadius: 18))
         .overlay {
             RoundedRectangle(cornerRadius: 18)

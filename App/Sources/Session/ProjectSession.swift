@@ -46,6 +46,8 @@ final class ProjectSession {
     var previousTool: Tool = .pencil
     var isStroking = false
     var showInspector = false
+    /// The Shot Generator's right column (inspector and map) is open.
+    var sgSidebar = true
     /// A text field has focus: single-key shortcuts (space, N, arrows) must leave keys alone.
     var editingText = false
     var onionSkin = false { didSet { engine?.onionEnabled = onionSkin; refreshOnion() } }

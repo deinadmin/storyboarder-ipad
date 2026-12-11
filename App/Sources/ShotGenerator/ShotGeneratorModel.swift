@@ -43,6 +43,7 @@ final class ShotGeneratorModel {
         self.boardUID = boardUID
         scene = Self.loadScene(session: session, uid: boardUID)
         viewport.projectFolder = session.store.folderURL
+        viewport.onCameraMoved = { [weak self] in self?.frameRevision &+= 1 }
         loadUserPresets()
         render()
     }
@@ -424,6 +425,35 @@ final class ShotGeneratorModel {
         }
     }
 
+    /// Moves one object along a world axis by `delta` metres in Y-up world space (the gizmo's
+    /// arrows). Height never goes below the floor.
+    func translate(_ id: String, by delta: SIMD3<Float>) {
+        update(id, coalesce: "gizmo.move") { o in
+            o.x += Double(delta.x)
+            o.y += Double(delta.z)
+            o.z = max(o.type == .character || o.type == .object ? -10 : 0, o.z + Double(delta.y))
+        }
+    }
+
+    /// Turns one object about a world axis through its origin by `angle`, starting from
+    /// `start` (the object when the turn began, so a drag never drifts), storing the result in
+    /// the object's own convention.
+    func turn(_ id: String, from start: SGObject, worldAxis: SIMD3<Float>, angle: Float) {
+        let q = (simd_quatf(angle: angle, axis: simd_normalize(worldAxis)) * start.orientation).normalized
+        update(id, coalesce: "gizmo.turn") { o in
+            switch o.type {
+            case .camera, .light:
+                let e = Euler.yxz(from: q)
+                o.yaw = e.yaw; o.tilt = e.tilt; o.roll = e.roll
+            case .character, .volume:
+                // These only turn about the vertical.
+                o.yaw = start.yaw + Double(angle) * (worldAxis.y < 0 ? -1 : 1)
+            default:
+                o.eulerRotation = Euler.xyz(from: q)
+            }
+        }
+    }
+
     func toggleVisible(_ id: String) { update(id) { $0.visible.toggle() } }
     func toggleLocked(_ id: String) { update(id) { $0.locked.toggle() } }
 
@@ -577,6 +607,34 @@ final class ShotGeneratorModel {
         update(id, coalesce: "ik") { o in
             o.skeleton = skeleton
             o.posePresetId = nil
+        }
+    }
+
+    /// Turns a bone about a world-space axis through its joint by `angle` radians, starting
+    /// from `start`, its local rotation when the turn began (so a drag never drifts).
+    func turnBone(_ bone: String, of id: String, from start: SIMD3<Double>, worldAxis: SIMD3<Float>, angle: Float) {
+        guard let c = scene[id], let rig = rig(for: c), let j = rig.jointIndex[bone],
+              let world = viewport.characterJoints[id]?.world else { return }
+        // Finger bones live in the hand skeleton, which overrides the body's.
+        let isHand = c.handSkeleton[bone] != nil
+        var skeleton = c.skeleton, hands = c.handSkeleton
+        if isHand { hands[bone] = start } else { skeleton[bone] = start }
+        let m = rig.modelMatrices(rig.localTransforms(skeleton: skeleton, hands: hands, headScale: c.headScale))
+        let modelAxis = (world.inverse * SIMD4(worldAxis, 0)).xyz
+        guard simd_length(modelAxis) > 1e-6 else { return }
+        let u = m[j].upper3x3
+        let current = simd_quatf(simd_float3x3(simd_normalize(u.columns.0), simd_normalize(u.columns.1), simd_normalize(u.columns.2)))
+        let next = (simd_quatf(angle: angle, axis: simd_normalize(modelAxis)) * current).normalized
+        let e = rig.localEuler(forModelRotation: next, joint: j, matrices: m)
+        if isHand {
+            update(id, coalesce: "turn.\(bone)") { o in
+                var h = o.handSkeleton
+                h[bone] = e
+                o.handSkeleton = h
+                o.handPosePresetId = nil
+            }
+        } else {
+            setBone(bone, of: id, rotation: e, coalesce: "turn.\(bone)")
         }
     }
 

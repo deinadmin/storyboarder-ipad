@@ -44,6 +44,7 @@ struct CanvasHost: UIViewRepresentable {
         view.onLassoChange = { [hover] points in hover.lasso = points }
         view.onSelectionChange = { [session] in session.refreshSelection() }
         view.inputMode = selecting ? .select : .draw
+        view.viewportSpring = Theme.panelSpring
         view.fitInsets = UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
         return view
     }

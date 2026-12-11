@@ -383,7 +383,7 @@ extension WorkspaceView {
         case .screening:
             BoardLayout.screening(in: size, aspect: session.aspectRatio)
         case .shotGenerator:
-            BoardLayout.shotGenerator(in: size, aspect: session.aspectRatio)
+            BoardLayout.shotGenerator(in: size, aspect: session.aspectRatio, sidebar: session.sgSidebar ? 1 : 0)
         case .overview:
             cardFrames.value[board.uid] ?? CGRect(x: size.width / 2 - 100, y: size.height / 2 - 56, width: 200, height: 112)
         }

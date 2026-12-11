@@ -211,13 +211,19 @@ struct SGViewportView: UIViewRepresentable {
 /// pick a bone for fine rotation in the inspector.
 struct SGPoseHandlesView: View {
     @Environment(ShotGeneratorModel.self) private var model
+    @Environment(\.sgShotFrame) private var shotFrame
     @State private var active: String?
     @State private var plane: (point: SIMD3<Float>, normal: SIMD3<Float>)?
 
     var body: some View {
         let _ = model.frameRevision
+        let _ = shotFrame
         if model.posing, let c = model.selected, c.type == .character, !c.locked {
             ZStack {
+                // The rotation rings sit under the dots, so a joint's dot still drags it by IK.
+                if let bone = model.selectedBone, active == nil {
+                    SGBoneRings(character: c.id, bone: bone)
+                }
                 ForEach(SGPoseHandle.all) { handle in
                     if let world = model.jointWorld(handle.bone, of: c.id), let p = model.viewport.project(world) {
                         let isBone = model.selectedBone == handle.bone || active == handle.bone
@@ -245,7 +251,7 @@ struct SGPoseHandlesView: View {
     private var cameraKey: String {
         guard let c = model.activeCamera else { return "" }
         let p = c.position
-        return "\(c.id) \(p.x) \(p.y) \(p.z) \(c.yaw) \(c.tilt) \(c.roll) \(c.fov)"
+        return "\(c.id) \(p.x) \(p.y) \(p.z) \(c.yaw) \(c.tilt) \(c.roll) \(c.fov) \(shotFrame.width)"
     }
 
     private func handleSize(_ h: SGPoseHandle) -> CGFloat {

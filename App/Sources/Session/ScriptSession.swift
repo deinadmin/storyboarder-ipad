@@ -83,6 +83,8 @@ final class ScriptSession {
         isSwitching = true
         if scene != nil, index != sceneIndex { opening = Opening(index: index, atEnd: atEnd) }
         defer { isSwitching = false; opening = nil }
+        // The Boards tab stays up across scenes; everything else lands in Draw.
+        let keptMode: WorkspaceMode = scene?.mode == .overview ? .overview : .draw
         if let scene {
             await scene.save()
             // The workspace stays up across scenes, so the old scene's audio stops here.
@@ -101,6 +103,8 @@ final class ScriptSession {
         prefetched = nil
         let target = script.scenes[index]
         next.showInspector = false
+        next.sgSidebar = scene?.sgSidebar ?? true
+        next.mode = keptMode
         openedScenes += 1
         withAnimation(Theme.morph) {
             sceneIndex = index

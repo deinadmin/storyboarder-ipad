@@ -16,6 +16,10 @@ enum Theme {
     static let morph = Animation.spring(response: 0.55, dampingFraction: 0.86)
     static let snap = Animation.spring(response: 0.32, dampingFraction: 0.78)
     static let lights = Animation.easeInOut(duration: 0.9)
+    /// Side panels opening and closing in Draw. The canvas refits the board on the very same
+    /// spring (see `CanvasHost`), so board and panel move in lockstep.
+    static let panelSpring = (response: 0.38, dampingFraction: 0.9)
+    static let panel = Animation.spring(response: panelSpring.response, dampingFraction: panelSpring.dampingFraction)
 }
 
 /// Dims the room between the resting look (0: light paper in light mode, dark stage in dark
