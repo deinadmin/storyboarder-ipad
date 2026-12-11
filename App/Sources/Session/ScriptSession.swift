@@ -14,6 +14,15 @@ final class ScriptSession {
     /// Boards per storyboarded scene (by scene ID), for the scene cards.
     private(set) var boardCounts: [String: Int] = [:]
     private(set) var isSwitching = false
+    /// The scene being opened while a switch is under way, so the film strip can roll its
+    /// tape on toward it however the switch was asked for (a pull, the scene list, a menu).
+    private(set) var opening: Opening?
+
+    struct Opening: Equatable {
+        var index: Int
+        /// Lands on the scene's last board.
+        var atEnd: Bool
+    }
     /// How many scenes were opened this visit; after the first, the room stays lit on switches.
     private(set) var openedScenes = 0
     /// The script panel is showing (instead of the board inspector).
@@ -72,7 +81,8 @@ final class ScriptSession {
         guard script.scenes.indices.contains(index), let settings, !isSwitching else { return }
         if scene != nil, index == sceneIndex, !force { return }
         isSwitching = true
-        defer { isSwitching = false }
+        if scene != nil, index != sceneIndex { opening = Opening(index: index, atEnd: atEnd) }
+        defer { isSwitching = false; opening = nil }
         if let scene {
             await scene.save()
             // The workspace stays up across scenes, so the old scene's audio stops here.

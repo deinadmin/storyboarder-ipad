@@ -45,6 +45,8 @@ struct TapeRoll {
         var distance: CGFloat
         /// Where the new strip's content starts at rest, in the strip's coordinates.
         var restLeading: CGFloat
+        /// The new tape's items that roll on: the ones on the strip at rest.
+        var shown: ClosedRange<Int>?
     }
 
     let id = UUID()
@@ -60,6 +62,11 @@ struct TapeRoll {
     let sprocketPhase: CGFloat
     let width: CGFloat
     let start: Date
+    /// The old tape's items (frames, then the "+") that roll off; the rest stay out of sight,
+    /// so a jump from the middle of a long scene doesn't stream its far end past. All if nil.
+    var oldShown: ClosedRange<Int>? = nil
+    /// The new scene opens on its last board, its tape's end at rest on the strip.
+    var landsAtEnd: Bool
     var arrival: Arrival?
 
     /// The leader is last off the strip (it trails the old boards); past this it and its glow are

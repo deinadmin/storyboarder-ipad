@@ -67,7 +67,9 @@ struct FilmStrip: View {
 
     private func live(_ proxy: ScrollViewProxy) -> some View {
         ScrollView(.horizontal) {
-            LazyHStack(spacing: 8) {
+            // Eager: a lazy stack could fail to draw any frames after a scene roll swapped its
+            // contents under it, leaving the strip blank. Scenes hold tens of boards, not thousands.
+            HStack(spacing: 8) {
                 ForEach(Array(session.boards.enumerated()), id: \.element.uid) { index, board in
                     HStack(spacing: 8) {
                         if board.newShot && index > 0 { CutMarker(height: frameHeight) }
@@ -86,10 +88,16 @@ struct FilmStrip: View {
                     }
                     .id(board.uid)
                 }
+                // The end margin belongs to the + itself, so scrolling it to the trailing edge
+                // keeps that margin instead of parking the button flush against the edge.
                 AddBoardButton(height: frameHeight)
+                    .padding(.trailing, Self.inset)
                     .id(Self.addButtonID)
             }
-            .padding(.horizontal, Self.inset)
+            .padding(.leading, Self.inset)
+            // As tall as the strip, as the lazy stack was, so the scroll view doesn't shrink to
+            // the frames and clip the selection's outline and glow or the leader's border.
+            .frame(maxHeight: .infinity)
         }
         .scrollPosition($position)
         .scrollIndicators(.hidden)
@@ -115,6 +123,9 @@ struct FilmStrip: View {
         .onChange(of: pull.progress >= 0.5 && pull.interacting) { _, near in
             if near, roll == nil, pullTarget != nil { script?.prefetch(pull.direction, continuous: true) }
         }
+        .onChange(of: script?.opening) { _, opening in
+            if let opening { rollToJump(opening) }
+        }
         .onChange(of: session.currentIndex, initial: true) { _, _ in follow(proxy) }
         .onChange(of: session.boards.count) { _, _ in follow(proxy) }
     }
@@ -139,7 +150,8 @@ struct FilmStrip: View {
         let next = TapeRoll(sign: direction < 0 ? 1 : -1, leader: scene,
                             locationIndex: script.locationIndex(of: scene), old: session,
                             oldOffset: tapeOffset, leaderInset: Self.leaderInset(pull.overscroll),
-                            sprocketPhase: tapeOffset + sprocketBias, width: width, start: .now)
+                            sprocketPhase: tapeOffset + sprocketBias, width: width, start: .now,
+                            landsAtEnd: direction < 0)
         roll = next
         script.step(direction, continuous: true)
         Task {
@@ -151,6 +163,56 @@ struct FilmStrip: View {
 
     /// Where a strip whose content is `contentWidth` wide rests: at its start for a scene
     /// opened on its first board, run to its end for one opened on its last.
+    /// A switch asked for some other way (the scene list, a menu, a key) rolls the tape the
+    /// same way, as if the scene were the next one along: only what is on the strip rolls
+    /// off, the leader right behind it, and the new scene rolls on from the far side.
+    private func rollToJump(_ opening: ScriptSession.Opening) {
+        guard roll == nil, let script, opening.index != script.sceneIndex,
+              script.script.scenes.indices.contains(opening.index),
+              let width = geometry?.containerSize.width else { return }
+        let scene = script.script.scenes[opening.index]
+        let sign: CGFloat = opening.index < script.sceneIndex ? 1 : -1
+        let items = Self.tapeItems(session, height: frameHeight)
+        guard let shown = Self.shown(items, in: tapeOffset...(tapeOffset + width)) else { return }
+        // A frame gap ahead of the first (or behind the last) frame on the strip, as at the end of
+        // a pull, and never on the strip before it starts to move.
+        let leaderInset = sign > 0
+            ? items[shown.lowerBound].lowerBound - tapeOffset - ScenePull.threshold
+            : width - (items[shown.upperBound].upperBound - tapeOffset) - ScenePull.threshold
+        roll = TapeRoll(sign: sign, leader: scene, locationIndex: script.locationIndex(of: scene), old: session,
+                        oldOffset: tapeOffset, leaderInset: min(leaderInset, Self.inset - ScenePull.threshold),
+                        sprocketPhase: tapeOffset + sprocketBias, width: width, start: .now,
+                        oldShown: shown, landsAtEnd: opening.atEnd)
+        let id = roll?.id
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if roll?.id == id, roll?.arrival == nil { roll = nil }
+        }
+    }
+
+    /// Where each of a tape's items (every frame with its cut marker, then the "+") sits in its
+    /// content, laid out as `StillTape` and the live strip lay them out.
+    private static func tapeItems(_ session: ProjectSession, height: CGFloat) -> [ClosedRange<CGFloat>] {
+        let frame = height * session.aspectRatio, marker: CGFloat = 8, gap: CGFloat = 8
+        var x = inset
+        var items: [ClosedRange<CGFloat>] = []
+        for (index, board) in session.boards.enumerated() {
+            let start = x
+            if board.newShot && index > 0 { x += marker + gap }
+            items.append(start...(x + frame))
+            x += frame + gap
+        }
+        items.append(x...(x + frame))
+        return items
+    }
+
+    /// The items that show at least in part through `window` (content coordinates).
+    private static func shown(_ items: [ClosedRange<CGFloat>], in window: ClosedRange<CGFloat>) -> ClosedRange<Int>? {
+        guard let first = items.firstIndex(where: { $0.upperBound > window.lowerBound }),
+              let last = items.lastIndex(where: { $0.lowerBound < window.upperBound }), first <= last else { return nil }
+        return first...last
+    }
+
     private func restLeading(contentWidth: CGFloat, atEnd: Bool, width: CGFloat) -> CGFloat {
         atEnd ? min(0, width - contentWidth) : 0
     }
@@ -159,13 +221,19 @@ struct FilmStrip: View {
     /// tape is coming from, timed to come to rest just as the last of the old tape leaves.
     private func arrive(contentWidth: CGFloat) {
         guard var r = roll, r.arrival == nil else { return }
-        let rest = restLeading(contentWidth: contentWidth, atEnd: r.sign > 0, width: r.width)
-        // Off the strip: the last frame (or the "+") clear of the near edge, the first clear of the far one.
-        let distance = r.sign > 0 ? max(0, rest + contentWidth - Self.inset) : max(0, r.width - Self.inset - rest)
+        let rest = restLeading(contentWidth: contentWidth, atEnd: r.landsAtEnd, width: r.width)
+        // Only what will be on the strip at rest rolls on, so a long scene's far end doesn't stream past.
+        let items = Self.tapeItems(session, height: frameHeight)
+        let shown = Self.shown(items, in: -rest...(r.width - rest)) ?? 0...(items.count - 1)
+        // Starting off the strip: its leading item clear of the edge it comes in from.
+        let distance = r.sign > 0
+            ? max(0, rest + items[shown.upperBound].upperBound)
+            : max(0, r.width - rest - items[shown.lowerBound].lowerBound)
         let now = Date.now
         // A beat after the old tape has gone, so the new one is clearly the last thing to land.
         let start = max(now, r.outEnd.addingTimeInterval(0.08 - TapeRoll.settleDuration(distance)))
-        r.arrival = TapeRoll.Arrival(time: start, from: r.outRun(at: start), distance: distance, restLeading: rest)
+        r.arrival = TapeRoll.Arrival(time: start, from: r.outRun(at: start), distance: distance, restLeading: rest,
+                                     shown: shown)
         roll = r
         // Meanwhile the live strip goes straight to the same resting place, out of sight.
         position.scrollTo(x: -rest)
@@ -197,22 +265,27 @@ struct FilmStrip: View {
         let out = roll.outRun(at: date)
         let arrived = roll.old !== session
         return ZStack {
+            // Each piece hangs off a strip-sized frame, so a tape longer than the strip overflows
+            // it instead of widening (and so re-centring) the whole strip.
             if date < roll.outEnd {
-                StillTape(session: roll.old, height: frameHeight)
-                    .offset(x: -roll.oldOffset + roll.sign * out)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                SceneLeader(scene: roll.leader, locationIndex: roll.locationIndex, direction: roll.sign > 0 ? -1 : 1,
-                            progress: 1, lit: true, height: frameHeight)
-                    .offset(x: roll.sign * (roll.leaderInset + out))
-                    .frame(maxWidth: .infinity, alignment: roll.sign > 0 ? .leading : .trailing)
+                pinned(.leading) {
+                    StillTape(session: roll.old, height: frameHeight, shown: roll.oldShown)
+                        .offset(x: -roll.oldOffset + roll.sign * out)
+                }
+                pinned(roll.sign > 0 ? .leading : .trailing) {
+                    SceneLeader(scene: roll.leader, locationIndex: roll.locationIndex, direction: roll.sign > 0 ? -1 : 1,
+                                progress: 1, lit: true, height: frameHeight)
+                        .offset(x: roll.sign * (roll.leaderInset + out))
+                }
             }
             if arrived {
                 // Measured off the strip first, then rolled on from the side the tape comes from.
-                StillTape(session: session, height: frameHeight)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { arrive(contentWidth: $0) }
-                    .offset(x: roll.incomingLeading(at: date) ?? -10_000)
-                    .opacity(roll.arrival == nil ? 0 : 1)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                pinned(.leading) {
+                    StillTape(session: session, height: frameHeight, shown: roll.arrival?.shown)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { arrive(contentWidth: $0) }
+                        .offset(x: roll.incomingLeading(at: date) ?? -10_000)
+                        .opacity(roll.arrival == nil ? 0 : 1)
+                }
             }
         }
         .allowsHitTesting(false)
@@ -239,12 +312,18 @@ struct FilmStrip: View {
 
     /// Keeps the current board in view. On the last board, run to the very end so the "+" stays
     /// under the finger and new boards can be added in quick succession.
+    /// `content` at its own size against one edge of the strip, overflowing past the other.
+    private func pinned(_ alignment: Alignment, @ViewBuilder _ content: () -> some View) -> some View {
+        Color.clear.overlay(alignment: alignment, content: content)
+    }
+
     private func follow(_ proxy: ScrollViewProxy) {
         // A scene roll places the strip itself.
         guard roll == nil else { return }
         let isLast = session.currentIndex == session.boards.count - 1
         pinnedToEnd = isLast
         if isLast {
+            // Rides the same spring as the board insertion, so the strip and the new frame move as one.
             // Rides the same spring as the board insertion, so the strip and the new frame move as one.
             withAnimation(Theme.morph) { proxy.scrollTo(Self.addButtonID, anchor: .trailing) }
         } else if let uid = session.currentBoard?.uid {
@@ -273,6 +352,8 @@ extension FilmStrip {
 private struct StillTape: View {
     let session: ProjectSession
     var height: CGFloat
+    /// The items drawn (frames, then the "+" at `boards.count`); the others keep their place unseen.
+    var shown: ClosedRange<Int>? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -281,13 +362,17 @@ private struct StillTape: View {
                     if board.newShot && index > 0 { CutMarker(height: height) }
                     StripFrame(board: board, isCurrent: index == session.currentIndex, height: height)
                 }
+                .opacity(shows(index) ? 1 : 0)
             }
             AddBoardButton(height: height)
+                .opacity(shows(session.boards.count) ? 1 : 0)
         }
         .padding(.horizontal, FilmStrip.inset)
         .fixedSize()
         .environment(session)
     }
+
+    private func shows(_ item: Int) -> Bool { shown?.contains(item) ?? true }
 }
 
 /// Reorders live as a dragged frame passes over its neighbours; one undo step per drag.
