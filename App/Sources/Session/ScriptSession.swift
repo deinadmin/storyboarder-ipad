@@ -14,6 +14,15 @@ final class ScriptSession {
     /// Boards per storyboarded scene (by scene ID), for the scene cards.
     private(set) var boardCounts: [String: Int] = [:]
     private(set) var isSwitching = false
+    /// The scene being opened while a switch is under way, so the film strip can roll its
+    /// tape on toward it however the switch was asked for (a pull, the scene list, a menu).
+    private(set) var opening: Opening?
+
+    struct Opening: Equatable {
+        var index: Int
+        /// Lands on the scene's last board.
+        var atEnd: Bool
+    }
     /// How many scenes were opened this visit; after the first, the room stays lit on switches.
     private(set) var openedScenes = 0
     /// The script panel is showing (instead of the board inspector).
@@ -23,6 +32,8 @@ final class ScriptSession {
     var lastError: String?
     @ObservationIgnored private var watcher: ScriptWatcher?
     @ObservationIgnored private var loadedModified: Date?
+    /// A neighbouring scene being opened ahead of a switch to it.
+    @ObservationIgnored private var prefetched: (index: Int, atEnd: Bool, task: Task<ProjectSession, Error>)?
 
     var currentScene: Script.Scene? { script.scenes.indices.contains(sceneIndex) ? script.scenes[sceneIndex] : nil }
     var needsSetup: Bool { settings == nil }
@@ -65,19 +76,29 @@ final class ScriptSession {
     func color(of scene: Script.Scene) -> Color { SceneColor.color(script.locationIndex(of: scene) ?? 0) }
     func locationIndex(of scene: Script.Scene) -> Int { script.locationIndex(of: scene) ?? 0 }
 
-    func openScene(_ index: Int, force: Bool = false) async throws {
+    /// - Parameter atEnd: Open on the scene's last board, for arriving from the scene after it.
+    func openScene(_ index: Int, force: Bool = false, atEnd: Bool = false) async throws {
         guard script.scenes.indices.contains(index), let settings, !isSwitching else { return }
         if scene != nil, index == sceneIndex, !force { return }
         isSwitching = true
-        defer { isSwitching = false }
+        if scene != nil, index != sceneIndex { opening = Opening(index: index, atEnd: atEnd) }
+        defer { isSwitching = false; opening = nil }
         if let scene {
             await scene.save()
+            // The workspace stays up across scenes, so the old scene's audio stops here.
+            scene.screening.stop()
+            scene.sounds.stopAll()
+            scene.recorder.cancel()
             boardCounts[script.scenes[sceneIndex].sceneID] = scene.boards.count
         }
+        let next: ProjectSession
+        if let early = prefetched, early.index == index, early.atEnd == atEnd, let opened = try? await early.task.value {
+            next = opened
+        } else {
+            next = try await Self.load(script.scenes[index], project: project, settings: settings, atEnd: atEnd)
+        }
+        prefetched = nil
         let target = script.scenes[index]
-        let project = project
-        let store = try await Task.detached { try project.store(for: target, aspectRatio: settings.aspectRatio) }.value
-        let next = try await ProjectSession.open(store: store)
         next.showInspector = false
         openedScenes += 1
         withAnimation(Theme.morph) {
@@ -89,10 +110,40 @@ final class ScriptSession {
         if let s = self.settings { try? project.writeSettings(s) }
     }
 
-    func step(_ delta: Int) {
+    /// - Parameter continuous: Going back lands on the previous scene's last board, so the
+    ///   boards read on as one tape (the film strip's pull-to-switch).
+    func step(_ delta: Int, continuous: Bool = false) {
         let target = sceneIndex + delta
         guard script.scenes.indices.contains(target) else { return }
-        Task { do { try await openScene(target) } catch { lastError = error.localizedDescription } }
+        Task {
+            do { try await openScene(target, atEnd: continuous && delta < 0) }
+            catch { lastError = error.localizedDescription }
+        }
+    }
+
+    private static func load(_ scene: Script.Scene, project: ScriptProject, settings: ScriptProject.Settings,
+                             atEnd: Bool) async throws -> ProjectSession {
+        let store = try await Task.detached { try project.store(for: scene, aspectRatio: settings.aspectRatio) }.value
+        return try await ProjectSession.open(store: store, atEnd: atEnd)
+    }
+
+    /// Starts opening the scene `delta` steps away ahead of a switch to it (the film strip pulled
+    /// toward it), so the switch itself is quick. Only scenes already storyboarded: opening one
+    /// that isn't creates its folder, which waits for an actual switch.
+    func prefetch(_ delta: Int, continuous: Bool) {
+        let index = sceneIndex + delta
+        let atEnd = continuous && delta < 0
+        guard script.scenes.indices.contains(index), let settings, !isSwitching,
+              boardCounts[script.scenes[index].sceneID] != nil else { return }
+        if let early = prefetched, early.index == index, early.atEnd == atEnd { return }
+        let scene = script.scenes[index], project = project
+        prefetched = (index, atEnd, Task { try await Self.load(scene, project: project, settings: settings, atEnd: atEnd) })
+    }
+
+    /// The scene `delta` steps from the open one, if there is one.
+    func neighbor(_ delta: Int) -> Script.Scene? {
+        let target = sceneIndex + delta
+        return script.scenes.indices.contains(target) ? script.scenes[target] : nil
     }
 
     func noteBoardCountChanged() {
@@ -126,6 +177,7 @@ final class ScriptSession {
                 loadedModified = project.modified
                 guard !loaded.script.scenes.isEmpty else { return }
                 let openID = currentScene?.sceneID
+                prefetched = nil      // scene indices may have moved
                 withAnimation(Theme.morph) { script = loaded.script }
                 if loaded.addedIDs { addedSceneIDs = true }
                 refreshCounts()
@@ -201,11 +253,14 @@ final class ScriptSession {
 }
 
 extension ProjectSession {
-    static func open(store: ProjectStore) async throws -> ProjectSession {
+    static func open(store: ProjectStore, atEnd: Bool = false) async throws -> ProjectSession {
         let result = try await store.load()
         let session = ProjectSession(store: store, file: result.file)
         if result.migrated { session.metadataChanged() }
         session.repairDesktopFiles()
+        if atEnd { session.select(session.boards.count - 1) }
+        // The scene's opening board goes up before the scene is shown, so the switch never shows a blank stage.
+        await session.waitForCurrentBoard()
         return session
     }
 

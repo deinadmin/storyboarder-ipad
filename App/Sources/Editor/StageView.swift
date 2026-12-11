@@ -19,10 +19,19 @@ struct StageView: View {
             ZStack(alignment: .topLeading) {
                 if let engine = session.engine {
                     let canvasSize = CGSize(width: engine.workingSize.width, height: engine.workingSize.height)
-                    let live = session.canvasReady && !flying && active
+                    // Shown while a picture is on the canvas, even the previous board's while the
+                    // current one decodes; editable only once the current board is on it.
+                    let shown = session.canvasShowing && !flying && active
+                    let live = session.canvasReady && shown
+                    // A new scene brings its own canvas. It fades in over the old one, which stays
+                    // fully opaque underneath until it's covered, so the sheet never thins and only
+                    // the drawing crossfades.
                     CanvasHost(session: session, hover: hover, insets: insets, selecting: session.selecting)
-                        .opacity(live ? 1 : 0.001)
-                        .animation(nil, value: live)   // hand over to the flying picture instantly
+                        .id(session.store.sceneURL)
+                        .transition(.asymmetric(insertion: .opacity,
+                                                removal: .modifier(active: Underlay(active: true), identity: Underlay(active: false))))
+                        .opacity(shown ? 1 : 0.001)
+                        .animation(nil, value: shown)   // hand over to the flying picture instantly
                         .allowsHitTesting(live)
                     Group {
                         if !session.guides.isEmpty {
@@ -49,9 +58,9 @@ struct StageView: View {
                     ContentUnavailableView("Metal is unavailable", systemImage: "exclamationmark.triangle")
                 }
 
-                // Stands in for the canvas while a board's pixels load (never during a flight,
-                // where the flying picture is on top).
-                if let board = session.currentBoard, !session.canvasReady, !flying {
+                // Stands in for the canvas while nothing is on it yet (never during a flight, where
+                // the flying picture is on top). A picture already up stays up while a board loads.
+                if let board = session.currentBoard, !session.canvasReady, !flying, !(active && session.canvasShowing) {
                     BoardImage(board: board, maxPixel: 2048)
                         .frame(width: rect.width, height: rect.height)
                         .shadow(color: .black.opacity(BoardShadow.sheet.black), radius: BoardShadow.sheet.radius, y: BoardShadow.sheet.y)
@@ -101,4 +110,16 @@ struct StageView: View {
     }
 
     private var showScript: Bool { script?.showPanel == true && !session.showInspector }
+}
+
+/// A view on its way out that stays put underneath whatever replaces it. The opacity barely
+/// changes, but it is animatable, so the view is kept until the transition ends.
+private struct Underlay: ViewModifier {
+    var active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(active ? 0.999 : 1)
+            .zIndex(active ? -1 : 0)
+    }
 }

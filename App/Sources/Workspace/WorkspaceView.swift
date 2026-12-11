@@ -45,7 +45,6 @@ struct ProjectWorkspace: View {
                 WorkspaceView(startLit: script.openedScenes > 1)
                     .environment(scene)
                     .environment(script)
-                    .id(scene.store.sceneURL)
                     .transition(.opacity)
             } else if let session {
                 WorkspaceView(startLit: false)
@@ -280,6 +279,14 @@ struct WorkspaceView: View {
         .onChange(of: session.mode) { old, new in
             fly(to: new)
             focused = true        // keep keys (space, arrows) with the workspace across mode switches
+        }
+        // A new scene stays in this workspace: its contents change in place and animate there.
+        .onChange(of: session.store.sceneURL) { _, _ in
+            flightTask?.cancel()
+            flightTask = nil
+            flight = nil
+            arriving = nil
+            actions.attach(session, script: script)
         }
         .modifier(ImportPresenter(session: session))
         .fullScreenCover(isPresented: Binding(get: { session.pdfExportRequested }, set: { session.pdfExportRequested = $0 }),

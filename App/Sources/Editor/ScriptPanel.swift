@@ -15,7 +15,6 @@ struct ScriptPanel: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 18)
             sceneStrip
-                .padding(.vertical, 12)
             Divider().opacity(0.4)
             if let scene = script.currentScene {
                 lines(scene)
@@ -77,10 +76,12 @@ struct ScriptPanel: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.vertical, 4)
+                // Room for the selected card's glow (shadow radius 12, y 4). The ScrollView
+                // clips to its frame, so the glow must fit inside it.
+                .padding(.vertical, 18)
             }
             .scrollIndicators(.hidden)
-            .frame(height: 124)
+            .frame(height: 148)
             .onAppear { proxy.scrollTo(script.currentScene?.id, anchor: .center) }
             .onChange(of: script.sceneIndex) { _, _ in
                 withAnimation(Theme.snap) { proxy.scrollTo(script.currentScene?.id, anchor: .center) }
