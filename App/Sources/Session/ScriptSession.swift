@@ -268,8 +268,13 @@ extension ProjectSession {
     /// Puts a script line onto a board, the way double-clicking a line does on desktop:
     /// dialogue as `CHARACTER: line`, action as action, sluglines and transitions as notes, plus
     /// the line's estimated duration. Undoable; with `asNewBoard` it makes a board after the current one.
+    /// Placing a line the current board already carries, word for word, takes it off again.
     func place(_ line: Script.Line, from scene: Script.Scene, asNewBoard: Bool) {
-        let text = line.text.replacingOccurrences(of: "\n", with: " ")
+        let (field, value) = Self.slot(for: line, in: scene)
+        if !asNewBoard, file.boards.indices.contains(currentIndex), file.boards[currentIndex][keyPath: field] == value {
+            withAnimation(Theme.morph) { recordBoards { file.boards[currentIndex][keyPath: field] = "" } }
+            return
+        }
         withAnimation(Theme.morph) {
             recordBoards {
                 if asNewBoard {
@@ -278,18 +283,20 @@ extension ProjectSession {
                     currentIndex = at
                 }
                 guard file.boards.indices.contains(currentIndex) else { return }
-                switch line.kind {
-                case .dialogue, .parenthetical:
-                    file.boards[currentIndex].dialogue = "\(line.character ?? ""): \(text)"
-                case .action:
-                    file.boards[currentIndex].action = text
-                case .heading:
-                    file.boards[currentIndex].notes = [scene.slugline, scene.synopsis].compactMap { $0 }.joined(separator: "\n")
-                case .transition, .section:
-                    file.boards[currentIndex].notes = text
-                }
+                file.boards[currentIndex][keyPath: field] = value
                 if let d = line.duration { file.boards[currentIndex].duration = d }
             }
+        }
+    }
+
+    /// Where a script line goes on a board, and exactly what it says there.
+    private static func slot(for line: Script.Line, in scene: Script.Scene) -> (WritableKeyPath<Board, String>, String) {
+        let text = line.text.replacingOccurrences(of: "\n", with: " ")
+        switch line.kind {
+        case .dialogue, .parenthetical: return (\.dialogue, "\(line.character ?? ""): \(text)")
+        case .action: return (\.action, text)
+        case .heading: return (\.notes, [scene.slugline, scene.synopsis].compactMap { $0 }.joined(separator: "\n"))
+        case .transition, .section: return (\.notes, text)
         }
     }
 

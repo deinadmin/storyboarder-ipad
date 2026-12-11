@@ -144,7 +144,7 @@ struct GuidesMenu: View {
                 Label("Onion Skin", systemImage: "circle.lefthalf.striped.horizontal")
             }
         } label: {
-            Image(systemName: "squareshape.split.3x3")
+            Image(systemName: "viewfinder")
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .foregroundStyle(session.guides.isEmpty && !session.showCaptions && !session.onionSkin ? ink : Theme.tally)
@@ -153,7 +153,7 @@ struct GuidesMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuActionDismissBehavior(.disabled)
-        .accessibilityLabel("Guides")
-        .help("Guides")
+        .accessibilityLabel("Overlays")
+        .help("Overlays")
     }
 }

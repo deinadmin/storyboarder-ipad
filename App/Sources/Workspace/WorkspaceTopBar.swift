@@ -192,7 +192,7 @@ struct EditorActions: View {
                         .modeGlass()
                     }
 
-                    iconButton("sidebar.right", "Inspector", enabled: true, active: session.showInspector) {
+                    iconButton("slider.horizontal.3", "Inspector", enabled: true, active: session.showInspector) {
                         withAnimation(Theme.morph) {
                             session.showInspector.toggle()
                             if session.showInspector { script?.showPanel = false }

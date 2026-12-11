@@ -10,6 +10,8 @@ import StoryboardKit
 
 extension BoardLayout {
     static let sgInspectorWidth: CGFloat = 340
+    /// The map under the inspector: as wide as it, a little less tall.
+    static let sgMapHeight: CGFloat = 270
     /// The inspector's margins: below the top bar, off the right edge.
     static let sgInspectorInsets = EdgeInsets(top: 76, leading: 0, bottom: 16, trailing: 16)
 
@@ -64,7 +66,7 @@ struct ShotGeneratorStage: View {
                 if model == nil || model?.saving == true {
                     ProgressView().controlSize(.large)
                         .padding(24)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .glassEffect(.regular, in: .circle)
                         .transition(.opacity)
                 }
             }
@@ -76,17 +78,6 @@ struct ShotGeneratorStage: View {
                 RoundedRectangle(cornerRadius: Self.radius)
                     .fill(.white)
                     .shadow(color: .black.opacity(s.black), radius: s.radius, y: s.y)
-            }
-            .overlay(alignment: .bottomLeading) {
-                if let model, model.showPlan, revealed {
-                    let side = min(240, rect.width * 0.3)
-                    SGPlanView()
-                        .environment(model)
-                        .frame(width: side, height: side)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .padding(12)
-                        .transition(.scale(scale: 0.8, anchor: .bottomLeading).combined(with: .opacity))
-                }
             }
             .position(x: rect.midX, y: rect.midY)
         }
@@ -127,15 +118,27 @@ struct ShotGeneratorChrome: View {
                     .padding(.leading, 16)
                     .transition(SlideOff(edge: .leading))
 
+                // The right column: the inspector, and under it the map, which keeps the whole
+                // viewport clear. Hiding the map gives the inspector its height back.
                 let i = BoardLayout.sgInspectorInsets
-                SGInspector(tab: $tab)
-                    .environment(model)
-                    .frame(width: BoardLayout.sgInspectorWidth)
-                    .frame(maxHeight: .infinity)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    .padding(.top, i.top).padding(.bottom, i.bottom).padding(.trailing, i.trailing)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .transition(SlideOff(edge: .trailing, distance: BoardLayout.sgInspectorWidth + 80))
+                let panel = RoundedRectangle(cornerRadius: 26, style: .continuous)
+                VStack(spacing: 12) {
+                    SGInspector(tab: $tab)
+                        .frame(maxHeight: .infinity)
+                        .glassEffect(.regular, in: panel)
+                    if model.showPlan {
+                        SGPlanView()
+                            .clipShape(panel)
+                            .frame(height: BoardLayout.sgMapHeight)
+                            .glassEffect(.regular, in: panel)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .environment(model)
+                .frame(width: BoardLayout.sgInspectorWidth)
+                .padding(.top, i.top).padding(.bottom, i.bottom).padding(.trailing, i.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .transition(SlideOff(edge: .trailing, distance: BoardLayout.sgInspectorWidth + 80))
 
                 // Centred under the viewport.
                 let s = BoardLayout.sgStageInsets
@@ -355,7 +358,7 @@ private struct SGAddRail: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 6)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private func railButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
@@ -446,7 +449,7 @@ private struct SGCameraStrip: View {
         }
         .padding(.horizontal, 20)
         .frame(height: 50)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 

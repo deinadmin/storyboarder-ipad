@@ -38,14 +38,15 @@ struct ImportMenu: View {
                 Button("Paste", systemImage: "doc.on.clipboard") { Task { await session.paste() } }
             }
         } label: {
-            Image(systemName: "photo.badge.plus")
+            Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("Import and Paste")
+        .accessibilityLabel("More Options")
+        .help("More Options")
     }
 
     private func open(_ target: ImportRequest.Target, photos: Bool) {

@@ -9,6 +9,13 @@ struct LibraryView: View {
     var open: (ProjectLibrary.Entry) -> Void
 
     @State private var pendingDelete: ProjectLibrary.Entry?
+    @State private var renaming: ProjectLibrary.Entry?
+    @State private var newName = ""
+    @State private var printing: ProjectLibrary.Entry?
+    @State private var sharing: SharedFiles?
+    /// What's being prepared (packing, rendering), shown while it runs.
+    @State private var working: String?
+    @State private var failure: String?
     /// The New Project page zooms out of its button.
     static let newProjectSource = "new-project"
     @State private var focusTint: Color = Theme.tally
@@ -52,6 +59,38 @@ struct LibraryView: View {
             .navigationTransition(.zoom(sourceID: Self.newProjectSource, in: namespace))
         }
         .projectImporter(isPresented: $actions.showOpen, onOpen: open)
+        .overlay(alignment: .bottom) {
+            if let working {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(working).font(.callout.weight(.medium))
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.bottom, 28)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(Theme.snap, value: working)
+        .alert("Rename Project", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { if let entry = renaming { rename(entry) } }
+        }
+        .alert("Something Went Wrong", isPresented: .init(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+        .sheet(item: $sharing) { files in
+            ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
+        }
+        .fullScreenCover(item: $printing) { entry in
+            PDFExportView(load: {
+                await Task.detached(priority: .userInitiated) { PDFProjectSource.load(entry) }.value
+            }) { printing = nil }
+        }
         .confirmationDialog(deleteTitle, isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             if let entry = pendingDelete {
                 Button(entry.isExternal ? "Remove from Library" : "Delete Project", role: .destructive) { library.delete(entry) }
@@ -120,10 +159,69 @@ struct LibraryView: View {
     private func menu(for entry: ProjectLibrary.Entry) -> some View {
         Button("Open", systemImage: "arrow.up.right.square") { open(entry) }
         Divider()
+        if !entry.isExternal {
+            Button("Rename…", systemImage: "pencil") {
+                newName = entry.name
+                renaming = entry
+            }
+        }
+        Button("Duplicate", systemImage: "plus.square.on.square") {
+            run("Duplicating…") { try ProjectActions.duplicate(entry) }
+        }
+        Button("Show in Files", systemImage: "folder") { ProjectActions.showInFiles(entry) }
+        Divider()
+        Button("Share…", systemImage: "square.and.arrow.up") {
+            share("Packing “\(entry.name)”…") { [try ProjectActions.archive(entry)] }
+        }
+        Menu("Export", systemImage: "arrow.up.doc") {
+            Button("PDF & Print…", systemImage: "printer") { printing = entry }
+            Button("Board Images", systemImage: "photo.on.rectangle.angled") {
+                share("Rendering boards…") { try ProjectActions.boardImages(entry) }
+            }
+            if let script = entry.script {
+                Button("Screenplay (Fountain)", systemImage: "text.page") {
+                    sharing = SharedFiles(urls: [script.scriptURL])
+                }
+            }
+        }
+        Divider()
         Button(entry.isExternal ? "Remove from Library" : "Delete", systemImage: "trash", role: .destructive) {
             pendingDelete = entry
         }
     }
+
+    private func rename(_ entry: ProjectLibrary.Entry) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != entry.name else { return }
+        run(nil) { try ProjectActions.rename(entry, to: name) }
+    }
+
+    /// Runs file work off the main thread, then reloads the library.
+    private func run(_ label: String?, _ work: @escaping @Sendable () throws -> Void) {
+        working = label
+        Task {
+            do { try await Task.detached(priority: .userInitiated) { try work() }.value }
+            catch { failure = error.localizedDescription }
+            working = nil
+            await library.refresh()
+        }
+    }
+
+    /// Prepares files off the main thread, then offers them in the share sheet.
+    private func share(_ label: String, _ make: @escaping @Sendable () throws -> [URL]) {
+        working = label
+        Task {
+            do { sharing = SharedFiles(urls: try await Task.detached(priority: .userInitiated) { try make() }.value) }
+            catch { failure = error.localizedDescription }
+            working = nil
+        }
+    }
+}
+
+/// Files handed to the share sheet.
+struct SharedFiles: Identifiable {
+    let id = UUID()
+    var urls: [URL]
 }
 
 /// A project, presented as a lit film frame. Tilts toward the pointer.

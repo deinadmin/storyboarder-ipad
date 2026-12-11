@@ -300,7 +300,10 @@ struct WorkspaceView: View {
         .modifier(ImportPresenter(session: session))
         .fullScreenCover(isPresented: Binding(get: { session.pdfExportRequested }, set: { session.pdfExportRequested = $0 }),
                          onDismiss: { focused = true }) {
-            PDFExportView(session: session, script: script) { session.pdfExportRequested = false }
+            PDFExportView(load: {
+                await session.saveForMove()
+                return PDFProjectSource.make(session: session, script: script)
+            }) { session.pdfExportRequested = false }
         }
         .animation(Theme.lights, value: lit)
         .focusable()

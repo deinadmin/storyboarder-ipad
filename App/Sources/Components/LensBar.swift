@@ -249,14 +249,22 @@ enum LiquidLens {
         let lens = cls.init(frame: .zero)
         set(lens, "style", 1)
         set(lens, "warpsContentBelow", true)
-        set(lens, "restingBackgroundColor", UIColor.label.withAlphaComponent(0.12))
+        set(lens, "restingBackgroundColor", restingColor)
         return lens
+    }
+
+    /// The resting pill: a soft warm-ink wash on the light paper glass, the label's 12% wash
+    /// in the dark room.
+    private static let restingColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.label.resolvedColor(with: traits).withAlphaComponent(0.12)
+            : UIColor(red: 0.13, green: 0.12, blue: 0.11, alpha: 0.06)
     }
 
     /// A stand-in resting pill for when the lens isn't there.
     static func fallback() -> UIView {
         let pill = UIView()
-        pill.backgroundColor = UIColor.label.withAlphaComponent(0.12)
+        pill.backgroundColor = restingColor
         pill.cornerConfiguration = .capsule()
         return pill
     }

@@ -34,12 +34,40 @@ enum PDFProjectSource {
     }
 }
 
+extension PDFProjectSource {
+    /// A project in the library, read from disk: its one storyboard, or every storyboarded
+    /// scene of its script.
+    nonisolated static func load(_ entry: ProjectLibrary.Entry) -> (project: PDFProject, root: URL)? {
+        guard let info = entry.script else {
+            guard let data = try? Data(contentsOf: entry.sceneURL), let file = try? ProjectFile.decode(data) else { return nil }
+            let store = ProjectStore(folderURL: entry.folderURL, sceneURL: entry.sceneURL)
+            return (PDFProject(title: nil, scenes: [.init(title: store.name, file: file, store: store)], baseName: store.name),
+                    entry.folderURL)
+        }
+        guard let text = try? String(contentsOf: info.scriptURL, encoding: .utf8) else { return nil }
+        let project = ScriptProject(scriptURL: info.scriptURL)
+        let script = Script.parse(text, fallbackTitle: info.scriptURL.deletingPathExtension().lastPathComponent)
+        var scenes: [PDFProject.Scene] = []
+        for scene in script.scenes {
+            guard let folder = project.existingFolder(for: scene),
+                  let url = ProjectStore.sceneFile(inFolder: folder),
+                  let data = try? Data(contentsOf: url),
+                  let file = try? ProjectFile.decode(data), !file.boards.isEmpty else { continue }
+            scenes.append(.init(title: scene.slugline, file: file, store: ProjectStore(folderURL: folder, sceneURL: url)))
+        }
+        let baseName = scenes.count > 1
+            ? info.scriptURL.deletingPathExtension().lastPathComponent
+            : (scenes.first?.store.name ?? info.scriptURL.deletingPathExtension().lastPathComponent)
+        return (PDFProject(title: script.title, scenes: scenes, baseName: baseName), entry.folderURL)
+    }
+}
+
 /// Desktop's Print window: a live preview of one page, and Preset, Paper Size, Layout, Header
 /// and Boards settings, remembered between uses. Prints, or saves into the project's
 /// `exports` folder and offers to share.
 struct PDFExportView: View {
-    let session: ProjectSession
-    let script: ScriptSession?
+    /// Gathers the project to print: from the open workspace, or from disk for the library.
+    var load: @MainActor () async -> (project: PDFProject, root: URL)?
     var close: () -> Void
 
     @State private var config: PDFExportConfig = Self.loadConfig()
@@ -65,8 +93,7 @@ struct PDFExportView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .task {
-            await session.saveForMove()
-            let made = PDFProjectSource.make(session: session, script: script)
+            guard let made = await load() else { exportError = "The project couldn’t be read."; return }
             project = made.project
             root = made.root
             await render()
@@ -378,11 +405,13 @@ extension URL: @retroactive Identifiable {
     public var id: String { absoluteString }
 }
 
-/// The system share sheet for a saved file.
+/// The system share sheet for saved files.
 struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    var urls: [URL]
+    init(url: URL) { urls = [url] }
+    init(urls: [URL]) { self.urls = urls }
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

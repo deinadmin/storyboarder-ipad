@@ -53,7 +53,7 @@ final class ProjectLibrary {
     private let bookmarksKey = "externalProjectBookmarks"
     private var accessedURLs: Set<URL> = []
 
-    static var documentsURL: URL { URL.documentsDirectory }
+    nonisolated static var documentsURL: URL { URL.documentsDirectory }
 
     init() {
         installSamplesIfNeeded()

@@ -8,6 +8,10 @@ struct ScriptPanel: View {
     @Environment(ScriptSession.self) private var script
     @State private var flashed: Int?
     @State private var placed = 0
+    /// The scene switch under way goes to an earlier scene: the lines move right, not left.
+    @State private var back = false
+
+    static let width: CGFloat = 350
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -17,11 +21,23 @@ struct ScriptPanel: View {
             sceneStrip
             Divider().opacity(0.4)
             if let scene = script.currentScene {
-                lines(scene)
+                // Scene switches push the lines sideways rather than fading them: the old scene's
+                // lines leave one way while the new ones follow right behind them.
+                ZStack {
+                    lines(scene)
+                        .transition(sceneTransition)
+                }
+                .clipped()
             }
         }
-        .frame(width: 350)
+        .frame(width: Self.width)
         .glassEffect(.regular, in: .rect(cornerRadius: 30))
+        // Any switch (a card, the arrows, a film strip pull, the menu) names its scene before it
+        // lands. Settle the direction then, while the current scene's lines are still drawn, so
+        // the leaving lines and the arriving ones both take it.
+        .onChange(of: script.opening) { _, opening in
+            if let opening { back = opening.index < script.sceneIndex }
+        }
         .sensoryFeedback(.impact(weight: .light), trigger: placed)
     }
 
@@ -39,15 +55,18 @@ struct ScriptPanel: View {
             }
             Spacer()
             HStack(spacing: 4) {
-                stepButton("chevron.up", -1, label: "Previous Scene")
-                stepButton("chevron.down", 1, label: "Next Scene")
+                stepButton("chevron.left", -1, label: "Previous Scene")
+                stepButton("chevron.right", 1, label: "Next Scene")
             }
         }
     }
 
     private func stepButton(_ symbol: String, _ delta: Int, label: String) -> some View {
         let target = script.sceneIndex + delta
-        return Button { withAnimation(Theme.snap) { script.step(delta) } } label: {
+        return Button {
+            back = delta < 0
+            withAnimation(Theme.snap) { script.step(delta) }
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .bold))
                 .frame(width: 32, height: 32)
@@ -65,6 +84,7 @@ struct ScriptPanel: View {
                 LazyHStack(spacing: 10) {
                     ForEach(Array(script.script.scenes.enumerated()), id: \.element.id) { i, scene in
                         Button {
+                            if i != script.sceneIndex { back = i < script.sceneIndex }
                             Task { try? await script.openScene(i) }
                         } label: {
                             SceneCard(scene: scene, locationIndex: script.locationIndex(of: scene),
@@ -87,6 +107,18 @@ struct ScriptPanel: View {
                 withAnimation(Theme.snap) { proxy.scrollTo(script.currentScene?.id, anchor: .center) }
             }
         }
+    }
+
+    /// Next scene: the lines move off to the left and the new ones come in from the right;
+    /// previous scene, the other way. The two travel exactly one panel width apart, so the gap
+    /// between them is the lines' own side margins, twice over. They ride the same spring as
+    /// the scene cards scrolling above them.
+    private var sceneTransition: AnyTransition {
+        let d = Self.width
+        // `-slowFlight` slows this down with the board flights, for checking frames.
+        let spring = FlightSpring.scale == 1 ? Theme.snap : Theme.snap.speed(1 / FlightSpring.scale)
+        return .asymmetric(insertion: .offset(x: back ? -d : d), removal: .offset(x: back ? d : -d))
+            .animation(spring)
     }
 
     private func lines(_ scene: Script.Scene) -> some View {
