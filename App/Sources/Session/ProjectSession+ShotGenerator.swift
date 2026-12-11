@@ -8,11 +8,18 @@ import BrushEngine
 extension ProjectSession {
     static let shotGeneratorVersion = "3.0.0"
 
-    /// Opens the Shot Generator on the current board (its saved scene, or a fresh stage).
-    func openShotGenerator() {
-        guard shotGeneratorBoard == nil, let uid = currentBoard?.uid else { return }
-        if selecting { setSelecting(false) }
-        shotGeneratorBoard = uid
+    /// Builds the Shot Generator on the current board (its saved scene, or a fresh stage). This
+    /// sets up RealityKit, which takes the main thread for a moment: call it once the tab is up.
+    func prepareShotGenerator() {
+        guard shotGenerator == nil, let uid = currentBoard?.uid else { return }
+        shotGenerator = ShotGeneratorModel(session: self, boardUID: uid)
+    }
+
+    /// Ends the Shot Generator's 3D view. Its view holds the model (and this session) through
+    /// the SwiftUI environment, so it must be torn down explicitly when the project or scene closes.
+    func closeShotGenerator() {
+        shotGenerator?.viewport.tearDown()
+        shotGenerator = nil
     }
 
     /// Writes a shot into the board with `uid` (undoable: the board metadata and the layer pixels).

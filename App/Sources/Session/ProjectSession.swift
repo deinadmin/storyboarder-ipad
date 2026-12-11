@@ -3,11 +3,11 @@ import StoryboardKit
 import BrushEngine
 
 enum WorkspaceMode: String, Hashable, CaseIterable {
-    case draw, overview, screening
+    case draw, overview, shotGenerator, screening
 
     var roomLevel: Double {
         switch self {
-        case .draw: RoomLevel.studio
+        case .draw, .shotGenerator: RoomLevel.studio
         case .overview: RoomLevel.overview
         case .screening: RoomLevel.screening
         }
@@ -71,10 +71,12 @@ final class ProjectSession {
     var audioError: String?
     /// Asks the workspace to show its audio file picker (a nested `fileImporter` won't present).
     var audioImportRequested = false
-    /// The board the Shot Generator was opened on, while it's up over the workspace.
-    var shotGeneratorBoard: String?
-    /// The Shot Generator's model, once its 3D view has been built.
+    /// The Shot Generator's model, built the first time its tab opens and kept (with its 3D view,
+    /// off screen while another mode is up) until the project or scene closes, so coming back is
+    /// instant. See `closeShotGenerator()`.
     var shotGenerator: ShotGeneratorModel?
+    /// The mode Play was opened from, where leaving it returns.
+    var modeBeforePlay: WorkspaceMode = .draw
 
     // Undo
     let history = History()
@@ -149,6 +151,8 @@ final class ProjectSession {
 
     private func currentBoardChanged() {
         screening.boardChanged()
+        // The Shot Generator shows the current board's scene, so picking a board there opens its shot.
+        if mode == .shotGenerator, let uid = currentBoard?.uid { shotGenerator?.follow(uid) }
         // In Play the canvas isn't on screen: loading every board it cuts or scrubs past into it
         // (and its onion skin) would only compete with the screening. That waits for Draw.
         guard mode != .screening else {

@@ -119,7 +119,7 @@ struct LayersPanel: View {
     }
 }
 
-/// Toggles for composition guides and dialogue captions.
+/// Toggles for composition guides, dialogue captions and the onion skin.
 struct GuidesMenu: View {
     @Environment(ProjectSession.self) private var session
     /// The toolbar's ink (see EditorActions): a plain color, not `.primary`, which glass
@@ -140,11 +140,14 @@ struct GuidesMenu: View {
             Toggle(isOn: Binding(get: { session.showCaptions }, set: { session.showCaptions = $0 })) {
                 Label("Dialogue Captions", systemImage: "captions.bubble")
             }
+            Toggle(isOn: Binding(get: { session.onionSkin }, set: { on in withAnimation(Theme.snap) { session.onionSkin = on } })) {
+                Label("Onion Skin", systemImage: "circle.lefthalf.striped.horizontal")
+            }
         } label: {
             Image(systemName: "squareshape.split.3x3")
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 44, height: 44)
-                .foregroundStyle(session.guides.isEmpty && !session.showCaptions ? ink : Theme.tally)
+                .foregroundStyle(session.guides.isEmpty && !session.showCaptions && !session.onionSkin ? ink : Theme.tally)
                 .contentShape(.rect)
         }
         .menuStyle(.button)

@@ -89,6 +89,7 @@ final class ScriptSession {
             scene.screening.stop()
             scene.sounds.stopAll()
             scene.recorder.cancel()
+            scene.closeShotGenerator()
             boardCounts[script.scenes[sceneIndex].sceneID] = scene.boards.count
         }
         let next: ProjectSession

@@ -75,9 +75,22 @@ extension ProjectSession {
         if mode == .screening { screening.toggle() } else { mode = .screening }
     }
 
+    /// Leaves Play for the mode it was opened from.
+    func leavePlay() {
+        guard mode == .screening else { return }
+        mode = modeBeforePlay
+    }
+
     /// Leaving the screening room stops playback; entering it starts.
     func modeChanged(from old: WorkspaceMode) {
-        if mode == .screening, old != .screening { screening.play() }
+        if mode == .screening, old != .screening {
+            modeBeforePlay = old
+            screening.play()
+        }
+        if mode == .shotGenerator {
+            if selecting { setSelecting(false) }
+            if let uid = currentBoard?.uid { shotGenerator?.follow(uid) }
+        }
         if mode != .screening, old == .screening {
             screening.stop()
             catchUpCanvas()

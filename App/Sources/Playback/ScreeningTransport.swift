@@ -9,7 +9,7 @@ struct ScreeningTransport: View {
     var body: some View {
         let player = session.screening
         HStack(spacing: 14) {
-            Button { session.mode = .draw } label: {
+            Button { session.leavePlay() } label: {
                 Image(systemName: "xmark").frame(width: 32, height: 32)
             }
             .help("Leave the screening room (Esc)")

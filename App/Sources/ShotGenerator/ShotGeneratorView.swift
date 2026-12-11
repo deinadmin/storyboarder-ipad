@@ -4,220 +4,239 @@ import simd
 import ShotKit
 import StoryboardKit
 
-/// The Shot Generator: a 3D stage seen through the board's camera, with an add rail on the
-/// left, the inspector on the right, a camera strip under the frame and a plan map.
-struct ShotGeneratorView: View {
-    let model: ShotGeneratorModel
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @State private var tab: SGInspectorTab = .inspector
-    @State private var confirmingExit = false
-    @State private var exploring = false
-    @State private var pendingBoard: String?
-    @FocusState private var focused: Bool
+// The Shot Generator is a workspace mode, like Draw and Boards: the board flies into the 3D
+// viewport in the middle, the add rail slides in on the left, the inspector on the right and
+// the camera strip along the bottom. The top bar carries its board picker and save buttons.
 
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                SGTopBar(confirmExit: exit, switchBoard: { pendingBoard = $0 }, explore: { exploring = true })
-                    .padding(.horizontal, 20)
-                    .padding(.top, 10)
-                stage
-                SGCameraStrip(explore: { exploring = true })
-                    .padding(.bottom, 16)
-            }
-            .overlay(alignment: .leading) { SGAddRail().padding(.leading, 16) }
+extension BoardLayout {
+    static let sgInspectorWidth: CGFloat = 340
+    /// The inspector's margins: below the top bar, off the right edge.
+    static let sgInspectorInsets = EdgeInsets(top: 76, leading: 0, bottom: 16, trailing: 16)
 
-            SGInspector(tab: $tab)
-                .frame(width: 340)
-                .frame(maxHeight: .infinity)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .padding(.vertical, 12)
-                .padding(.trailing, 12)
-        }
-        .background(stageBackground.ignoresSafeArea())
-        .overlay(alignment: .top) { toast }
-        .environment(model)
-        .focusable()
-        .focused($focused)
-        .focusEffectDisabled()
-        .onAppear { focused = true }
-        .onKeyPress(phases: .down, action: key)
-        .onChange(of: model.selection) { _, new in
-            if !new.isEmpty { tab = .inspector }
-        }
-        .confirmationDialog("Save this shot before closing?", isPresented: $confirmingExit, titleVisibility: .visible) {
-            Button("Save to Board \(model.board?.number ?? 0)") {
-                Task { await model.saveToBoard(); dismiss() }
-            }
-            Button("Discard Changes", role: .destructive) { dismiss() }
-            Button("Keep Editing", role: .cancel) {}
-        }
-        .confirmationDialog("Switch boards and discard unsaved changes?", isPresented: Binding(
-            get: { pendingBoard != nil }, set: { if !$0 { pendingBoard = nil } }
-        ), titleVisibility: .visible) {
-            Button("Save, Then Switch") {
-                let target = pendingBoard
-                Task {
-                    await model.saveToBoard()
-                    if let target { model.switchBoard(target) }
-                }
-            }
-            Button("Discard and Switch", role: .destructive) { if let b = pendingBoard { model.switchBoard(b) } }
-            Button("Cancel", role: .cancel) {}
-        }
-        .sheet(isPresented: $exploring) {
-            SGShotExplorer().environment(model)
-        }
-        .onChange(of: pendingBoard) { _, uid in
-            // Nothing to lose: switch straight away.
-            if let uid, !model.dirty { model.switchBoard(uid); pendingBoard = nil }
-        }
-    }
+    /// Room around the viewport for the add rail (left), the inspector (right), the top bar and
+    /// the camera strip.
+    static let sgStageInsets = EdgeInsets(top: 88, leading: 112, bottom: 92,
+                                          trailing: sgInspectorWidth + sgInspectorInsets.trailing + 28)
 
-    private var stageBackground: Color {
-        scheme == .dark ? Color(white: 0.09) : Color(white: 0.93)
-    }
-
-    private func exit() {
-        if model.dirty { confirmingExit = true } else { dismiss() }
-    }
-
-    /// The shot, letterboxed to the board's aspect ratio.
-    private var stage: some View {
-        GeometryReader { geo in
-            let avail = CGSize(width: geo.size.width - 120, height: geo.size.height - 16)
-            let ar = CGFloat(model.aspect)
-            let w = min(avail.width, avail.height * ar)
-            let h = w / ar
-            ZStack {
-                SGViewportView(model: model)
-                    .frame(width: w, height: h)
-                    .overlay { SGPoseHandlesView() }
-                    .overlay { SGFrameGuides() }
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
-                    .overlay(alignment: .bottomLeading) {
-                        if model.showPlan {
-                            SGPlanView()
-                                .frame(width: min(240, w * 0.3), height: min(240, w * 0.3))
-                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                .padding(12)
-                                .transition(.scale(scale: 0.8, anchor: .bottomLeading).combined(with: .opacity))
-                        }
-                    }
-                    .overlay {
-                        if model.saving {
-                            ProgressView().controlSize(.large)
-                                .padding(24)
-                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        }
-                    }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.leading, 40)
-        }
-    }
-
-    @ViewBuilder private var toast: some View {
-        if let text = model.toast {
-            Text(text)
-                .font(.system(size: 14, weight: .semibold))
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.top, 70)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .task(id: text) {
-                    try? await Task.sleep(for: .seconds(2.2))
-                    withAnimation { model.toast = nil }
-                }
-        }
-    }
-
-    /// Hardware keyboard: WASD/QE moves the camera (as on the desktop), ⌫ deletes, Esc deselects.
-    private func key(_ press: KeyPress) -> KeyPress.Result {
-        let step = press.modifiers.contains(.shift) ? 0.5 : 0.1
-        switch press.key {
-        case .delete, .deleteForward:
-            guard press.modifiers.isEmpty, !model.selection.isEmpty else { return .ignored }
-            model.deleteSelection(); return .handled
-        case .escape:
-            if model.selectedBone != nil { model.selectedBone = nil } else { model.selection = [] }
-            return .handled
-        default: break
-        }
-        guard press.modifiers.subtracting(.shift).isEmpty else { return .ignored }
-        switch press.characters.lowercased() {
-        case "w": model.moveCamera(right: 0, up: 0, forward: step, coalesce: "key")
-        case "s": model.moveCamera(right: 0, up: 0, forward: -step, coalesce: "key")
-        case "a": model.moveCamera(right: -step, up: 0, forward: 0, coalesce: "key")
-        case "d": model.moveCamera(right: step, up: 0, forward: 0, coalesce: "key")
-        case "e": model.moveCamera(right: 0, up: step, forward: 0, coalesce: "key")
-        case "q": model.moveCamera(right: 0, up: -step, forward: 0, coalesce: "key")
-        case "j": model.look(dYaw: 0.03, dTilt: 0)
-        case "l": model.look(dYaw: -0.03, dTilt: 0)
-        case "i": model.look(dYaw: 0, dTilt: 0.03)
-        case "k": model.look(dYaw: 0, dTilt: -0.03)
-        default: return .ignored
-        }
-        return .handled
+    /// The 3D viewport: the board's frame, as large as the room around the chrome allows.
+    static func shotGenerator(in size: CGSize, aspect: Double) -> CGRect {
+        let i = sgStageInsets
+        return fit(CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)), aspect)
     }
 }
 
-// MARK: - Top bar
+extension BoardShadow {
+    /// The Shot Generator's viewport.
+    static let viewport = BoardShadow(black: 0.3, radius: 24, y: 10)
+}
 
-private struct SGTopBar: View {
-    @Environment(ShotGeneratorModel.self) private var model
-    var confirmExit: () -> Void
-    var switchBoard: (String) -> Void
-    var explore: () -> Void
+/// The Shot Generator's own picture: the 3D viewport, framed like the board. Until the 3D view is
+/// ready (the first visit builds it, about a second), and for a moment each time it comes back
+/// on screen, the board's own picture stands in for it, so the board that flew in never blinks.
+struct ShotGeneratorStage: View {
+    @Environment(ProjectSession.self) private var session
+    @Environment(\.colorScheme) private var scheme
+    /// The Shot Generator is the mode on screen.
+    var active: Bool
+    /// The board is in flight: the stage stays hidden until it lands.
+    var flying: Bool
+    /// The 3D view is up and drawing: the stand-in picture can go.
+    @State private var revealed = false
+
+    static let radius: CGFloat = 6
 
     var body: some View {
-        @Bindable var model = model
-        HStack(spacing: 14) {
-            Button(action: confirmExit) {
-                Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("Close Shot Generator")
-
-            Menu {
-                ForEach(model.session.boards) { b in
-                    Button {
-                        switchBoard(b.uid)
-                    } label: {
-                        Label("Board \(b.number) · Shot \(b.shot)", systemImage: b.shotGeneratorData != nil ? "cube.transparent" : "square")
-                    }
+        GeometryReader { geo in
+            let rect = BoardLayout.shotGenerator(in: geo.size, aspect: session.aspectRatio)
+            let model = session.shotGenerator
+            ZStack {
+                if !revealed, let board = session.currentBoard {
+                    BoardImage(board: board, maxPixel: 2048)
                 }
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Shot Generator").font(Theme.title(19))
-                    HStack(spacing: 4) {
-                        Text("BOARD \(model.board?.number ?? 0) · SHOT \(model.board?.shot ?? "")")
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
-                        if model.dirty { Circle().fill(Theme.tally).frame(width: 6, height: 6).padding(.leading, 4) }
-                    }
-                    .font(Theme.mono(11)).foregroundStyle(.secondary)
+                if let model {
+                    SGViewportView(model: model)
+                        .overlay { SGPoseHandlesView() }
+                        .overlay { SGFrameGuides() }
+                        .opacity(revealed ? 1 : 0)
+                        .allowsHitTesting(revealed && active)
+                        .environment(model)
+                }
+                if model == nil || model?.saving == true {
+                    ProgressView().controlSize(.large)
+                        .padding(24)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .transition(.opacity)
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Choose Board")
-
-            Spacer(minLength: 12)
-
-            HStack(spacing: 0) {
-                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 40) }
-                    .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command).accessibilityLabel("Undo")
-                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 40) }
-                    .disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.command, .shift]).accessibilityLabel("Redo")
+            .frame(width: rect.width, height: rect.height)
+            .clipShape(.rect(cornerRadius: Self.radius))
+            .background {
+                // Cast by a plain shape: shadowing the 3D view itself would cost an offscreen pass.
+                let s = BoardShadow.viewport
+                RoundedRectangle(cornerRadius: Self.radius)
+                    .fill(.white)
+                    .shadow(color: .black.opacity(s.black), radius: s.radius, y: s.y)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 15, weight: .semibold))
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .overlay(alignment: .bottomLeading) {
+                if let model, model.showPlan, revealed {
+                    let side = min(240, rect.width * 0.3)
+                    SGPlanView()
+                        .environment(model)
+                        .frame(width: side, height: side)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .padding(12)
+                        .transition(.scale(scale: 0.8, anchor: .bottomLeading).combined(with: .opacity))
+                }
+            }
+            .position(x: rect.midX, y: rect.midY)
+        }
+        .opacity(flying ? 0 : 1)
+        .animation(nil, value: flying)      // hand over to and from the flying picture instantly
+        .task(id: active && !flying) {
+            guard active, !flying else { return }
+            if session.shotGenerator == nil {
+                // Let the landed board and the spinner draw before RealityKit takes the main thread.
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return }
+                withAnimation(.flight) { session.prepareShotGenerator() }
+            }
+            // A 3D view coming (back) on screen needs a frame or two before it has drawn.
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, session.shotGenerator != nil else { return }
+            withAnimation(.easeOut(duration: 0.22)) { revealed = true }
+        }
+    }
+}
 
-            Menu {
+/// The Shot Generator's chrome around the stage: add rail, inspector, camera strip and toasts.
+struct ShotGeneratorChrome: View {
+    @Environment(ProjectSession.self) private var session
+    /// The Shot Generator is the mode on screen: the chrome slides in.
+    var visible: Bool
+    @State private var tab: SGInspectorTab = .inspector
+
+    var body: some View {
+        let model = session.shotGenerator
+        ZStack {
+            // The model is handed to each piece inside the branch, not around the ZStack, so the
+            // pieces sliding out after a mode change still have it while they leave.
+            if visible, let model {
+                SGAddRail()
+                    .environment(model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.leading, 16)
+                    .transition(SlideOff(edge: .leading))
+
+                let i = BoardLayout.sgInspectorInsets
+                SGInspector(tab: $tab)
+                    .environment(model)
+                    .frame(width: BoardLayout.sgInspectorWidth)
+                    .frame(maxHeight: .infinity)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    .padding(.top, i.top).padding(.bottom, i.bottom).padding(.trailing, i.trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .transition(SlideOff(edge: .trailing, distance: BoardLayout.sgInspectorWidth + 80))
+
+                // Centred under the viewport.
+                let s = BoardLayout.sgStageInsets
+                SGCameraStrip()
+                    .environment(model)
+                    .fixedSize()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.leading, s.leading).padding(.trailing, s.trailing)
+                    .padding(.bottom, 16)
+                    .transition(SlideOff(edge: .bottom))
+
+                SGToast()
+                    .environment(model)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 70)
+            }
+        }
+        .onChange(of: model?.selection) { _, new in
+            if new?.isEmpty == false { tab = .inspector }
+        }
+        .sheet(isPresented: Binding(get: { model?.exploring == true }, set: { model?.exploring = $0 })) {
+            if let model { SGShotExplorer().environment(model) }
+        }
+    }
+}
+
+private struct SGToast: View {
+    @Environment(ShotGeneratorModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            if let text = model.toast {
+                Text(text)
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .glassEffect(.regular, in: .capsule)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: text) {
+                        try? await Task.sleep(for: .seconds(2.2))
+                        withAnimation { model.toast = nil }
+                    }
+            }
+        }
+        .animation(.smooth(duration: 0.3), value: model.toast)
+    }
+}
+
+// MARK: - Top bar pieces
+
+/// The line under the project title in the Shot Generator: which board's shot is open, as a
+/// menu of every board. Picking one makes it the current board and opens its shot.
+struct SGBoardPicker: View {
+    @Environment(ProjectSession.self) private var session
+
+    var body: some View {
+        let unsaved = session.shotGenerator?.unsaved ?? []
+        Menu {
+            ForEach(Array(session.boards.enumerated()), id: \.element.uid) { index, b in
+                Button {
+                    withAnimation(Theme.snap) { session.select(index) }
+                } label: {
+                    let title = "Board \(b.number) · Shot \(b.shot)" + (unsaved.contains(b.uid) ? " · Edited" : "")
+                    if index == session.currentIndex {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Label(title, systemImage: b.shotGeneratorData != nil ? "cube.transparent" : "square.dashed")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let b = session.currentBoard {
+                    Text("BOARD \(b.number)/\(session.boards.count) · SHOT \(b.shot)")
+                        .contentTransition(.numericText())
+                }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                if let uid = session.currentBoard?.uid, unsaved.contains(uid) {
+                    Circle().fill(Theme.tally).frame(width: 6, height: 6)
+                        .padding(.leading, 2)
+                        .accessibilityLabel("Unsaved changes")
+                }
+            }
+            .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose Board")
+        .help("Choose Board")
+    }
+}
+
+/// The Shot Generator's view options and scene commands (the top bar's ellipsis).
+struct SGMoreMenu: View {
+    @Environment(ProjectSession.self) private var session
+    var ink: Color
+
+    var body: some View {
+        let model = session.shotGenerator
+        Menu {
+            if let model {
+                @Bindable var model = model
                 Picker("Shading", selection: Binding(get: { model.scene.world.shadingMode }, set: { v in model.updateWorld { $0.shadingMode = v } })) {
                     ForEach(SGShading.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -225,41 +244,62 @@ private struct SGTopBar: View {
                 Toggle("Map", systemImage: "map", isOn: Binding(get: { model.showPlan }, set: { v in withAnimation(Theme.snap) { model.showPlan = v } }))
                 Toggle("Joint Handles", systemImage: "figure.walk", isOn: $model.posing)
                 Divider()
-                Button("Shot Explorer…", systemImage: "sparkles.rectangle.stack", action: explore)
+                Button("Shot Explorer…", systemImage: "sparkles.rectangle.stack") { model.exploring = true }
                 Divider()
                 Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateSelection() }
                     .keyboardShortcut("d", modifiers: .command).disabled(model.selection.isEmpty)
                 Button("Group", systemImage: "square.stack.3d.up") { model.group() }
                     .keyboardShortcut("g", modifiers: .command).disabled(model.selection.count < 2)
                 Button("Select None") { model.selection = [] }
-            } label: {
-                Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 40)
+                Divider()
+                Button("Revert to Saved Shot", systemImage: "arrow.counterclockwise", role: .destructive) { model.revertToSaved() }
+                    .disabled(!model.dirty)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .accessibilityLabel("View Options")
-
-            Button {
-                Task { await model.insertAsNewBoard() }
-            } label: {
-                Label("Insert as New Board", systemImage: "rectangle.stack.badge.plus").font(.system(size: 14, weight: .semibold))
-            }
-            .buttonStyle(.glass)
-            .controlSize(.large)
-            .disabled(model.saving)
-            .keyboardShortcut("s", modifiers: [.command, .shift])
-
-            Button {
-                Task { await model.saveToBoard() }
-            } label: {
-                Label("Save to Board", systemImage: "square.and.arrow.down").font(.system(size: 14, weight: .semibold))
-            }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.tally)
-            .controlSize(.large)
-            .disabled(model.saving)
-            .keyboardShortcut("s", modifiers: .command)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(ink)
+                .contentShape(.rect)
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .disabled(model == nil)
+        .accessibilityLabel("Shot Options")
+        .help("Shot Options")
+    }
+}
+
+extension ShotGeneratorModel {
+    /// Hardware keyboard: WASD/QE moves the camera (as on the desktop), IJKL looks, ⌫ deletes,
+    /// Esc deselects.
+    func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        let step = press.modifiers.contains(.shift) ? 0.5 : 0.1
+        switch press.key {
+        case .delete, .deleteForward:
+            guard press.modifiers.isEmpty, !selection.isEmpty else { return .ignored }
+            deleteSelection(); return .handled
+        case .escape:
+            if selectedBone != nil { selectedBone = nil; return .handled }
+            if !selection.isEmpty { selection = []; return .handled }
+            return .ignored
+        default: break
+        }
+        guard press.modifiers.subtracting(.shift).isEmpty else { return .ignored }
+        switch press.characters.lowercased() {
+        case "w": moveCamera(right: 0, up: 0, forward: step, coalesce: "key")
+        case "s": moveCamera(right: 0, up: 0, forward: -step, coalesce: "key")
+        case "a": moveCamera(right: -step, up: 0, forward: 0, coalesce: "key")
+        case "d": moveCamera(right: step, up: 0, forward: 0, coalesce: "key")
+        case "e": moveCamera(right: 0, up: step, forward: 0, coalesce: "key")
+        case "q": moveCamera(right: 0, up: -step, forward: 0, coalesce: "key")
+        case "j": look(dYaw: 0.03, dTilt: 0)
+        case "l": look(dYaw: -0.03, dTilt: 0)
+        case "i": look(dYaw: 0, dTilt: 0.03)
+        case "k": look(dYaw: 0, dTilt: -0.03)
+        default: return .ignored
+        }
+        return .handled
     }
 }
 
@@ -338,7 +378,6 @@ private struct SGAddRail: View {
 
 private struct SGCameraStrip: View {
     @Environment(ShotGeneratorModel.self) private var model
-    var explore: () -> Void
 
     var body: some View {
         @Bindable var model = model
@@ -400,7 +439,7 @@ private struct SGCameraStrip: View {
 
             Divider().frame(height: 22)
 
-            Button(action: explore) {
+            Button { model.exploring = true } label: {
                 Label("Explore", systemImage: "sparkles.rectangle.stack").font(.system(size: 14, weight: .medium))
             }
             .buttonStyle(.plain)
@@ -408,7 +447,6 @@ private struct SGCameraStrip: View {
         .padding(.horizontal, 20)
         .frame(height: 50)
         .glassEffect(.regular, in: .capsule)
-        .padding(.leading, 40)
     }
 }
 

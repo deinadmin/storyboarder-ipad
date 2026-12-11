@@ -227,6 +227,8 @@ struct WorkspaceView: View {
     var body: some View {
         ZStack {
             RoomBackground(dim: dim, tint: session.ambientTint)
+                // The 3D view renders every frame; the room's slow drift behind it can rest.
+                .environment(\.ambientPaused, shown == .shotGenerator && flight == nil)
 
             if mounted.contains(.draw) {
                 StageView(active: shown == .draw, flying: hidden(.draw))
@@ -236,6 +238,10 @@ struct WorkspaceView: View {
                 OverviewGrid(active: shown == .overview, flying: hidden(.overview), frames: cardFrames)
                     .opacity(opacity(.overview))
             }
+            if mounted.contains(.shotGenerator) {
+                ShotGeneratorStage(active: shown == .shotGenerator, flying: hidden(.shotGenerator))
+                    .opacity(opacity(.shotGenerator))
+            }
             if shown == .overview {
                 // Keeps the title readable over boards scrolled under the top bar.
                 BoardsTopScrim()
@@ -244,7 +250,7 @@ struct WorkspaceView: View {
             if mounted.contains(.screening) {
                 ScreeningView(active: shown == .screening, flying: hidden(.screening)) { from in
                     pulledFrom = from
-                    session.mode = .draw
+                    session.leavePlay()
                 }
                     .opacity(opacity(.screening))
             }
@@ -259,6 +265,9 @@ struct WorkspaceView: View {
         }
         .coordinateSpace(.named(BoardLayout.coordinateSpace))
         .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
+        .overlay {
+            ShotGeneratorChrome(visible: shown == .shotGenerator)
+        }
         .overlay(alignment: .top) {
             if shown != .screening {
                 WorkspaceTopBar(dim: dim, mode: shown)
@@ -293,7 +302,6 @@ struct WorkspaceView: View {
                          onDismiss: { focused = true }) {
             PDFExportView(session: session, script: script) { session.pdfExportRequested = false }
         }
-        .modifier(ShotGeneratorPresenter(session: session, closed: { focused = true }))
         .animation(Theme.lights, value: lit)
         .focusable()
         .focusEffectDisabled()
@@ -315,9 +323,18 @@ struct WorkspaceView: View {
         .onKeyPress(.escape) {
             // Desktop: Escape stops all board audio.
             if session.sounds.isPlayingAnything { session.sounds.stopAll() }
-            guard session.mode != .draw else { return .ignored }
-            session.mode = .draw
+            switch session.mode {
+            case .screening: session.leavePlay()
+            case .overview: session.mode = .draw
+            case .draw, .shotGenerator: return .ignored      // the Shot Generator's Esc deselects
+            }
             return .handled
+        }
+        // The Shot Generator's camera keys (WASD, QE, IJKL), delete and deselect.
+        .onKeyPress(phases: .down) { press in
+            guard shown == .shotGenerator, session.mode == .shotGenerator, !session.editingText,
+                  let shot = session.shotGenerator else { return .ignored }
+            return shot.handleKey(press)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
@@ -332,6 +349,7 @@ struct WorkspaceView: View {
             session.sounds.stopAll()
             session.recorder.cancel()
             actions.detach(session)
+            session.closeShotGenerator()
             Task { await session.save() }
         }
         .onAppear {
@@ -358,12 +376,20 @@ extension WorkspaceView {
                               script: script?.showPanel == true && !session.showInspector)
         case .screening:
             BoardLayout.screening(in: size, aspect: session.aspectRatio)
+        case .shotGenerator:
+            BoardLayout.shotGenerator(in: size, aspect: session.aspectRatio)
         case .overview:
             cardFrames.value[board.uid] ?? CGRect(x: size.width / 2 - 100, y: size.height / 2 - 56, width: 200, height: 112)
         }
     }
 
-    private func radius(_ mode: WorkspaceMode) -> CGFloat { mode == .overview ? 4 : 0 }
+    private func radius(_ mode: WorkspaceMode) -> CGFloat {
+        switch mode {
+        case .overview: 4
+        case .shotGenerator: ShotGeneratorStage.radius
+        case .draw, .screening: 0
+        }
+    }
 
     /// The shadow each mode's own picture wears (in Draw, the same as the live canvas’s own).
     private func shadow(_ mode: WorkspaceMode) -> BoardShadow {
@@ -371,6 +397,7 @@ extension WorkspaceView {
         case .draw: .sheet
         case .overview: .card
         case .screening: .screen
+        case .shotGenerator: .viewport
         }
     }
 
@@ -422,54 +449,5 @@ extension WorkspaceView {
     private func instant(_ body: () -> Void) {
         var t = Transaction(); t.disablesAnimations = true
         withTransaction(t, body)
-    }
-}
-
-/// Presents the Shot Generator full screen while the session has one open. The cover comes up
-/// at once; the 3D view (a second or so of RealityKit set-up) is built behind a spinner.
-struct ShotGeneratorPresenter: ViewModifier {
-    let session: ProjectSession
-    var closed: () -> Void
-
-    func body(content: Content) -> some View {
-        content
-            // The workspace is hidden under the cover; don't keep animating its background.
-            .environment(\.ambientPaused, session.shotGeneratorBoard != nil)
-            .fullScreenCover(isPresented: Binding(get: { session.shotGeneratorBoard != nil },
-                                                  set: { if !$0 { session.shotGeneratorBoard = nil } }),
-                             onDismiss: {
-                                 session.shotGenerator?.viewport.tearDown()
-                                 session.shotGenerator = nil
-                                 closed()
-                             }) {
-                ShotGeneratorLoader(session: session)
-            }
-    }
-}
-
-private struct ShotGeneratorLoader: View {
-    let session: ProjectSession
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        if let model = session.shotGenerator {
-            ShotGeneratorView(model: model)
-                .transition(.opacity)
-        } else {
-            ZStack {
-                (scheme == .dark ? Color(white: 0.09) : Color(white: 0.93)).ignoresSafeArea()
-                VStack(spacing: 14) {
-                    ProgressView().controlSize(.large)
-                    Text("Setting the stage…").font(Theme.mono(12)).foregroundStyle(.secondary)
-                }
-            }
-            .task {
-                // Let the cover finish presenting before RealityKit takes the main thread.
-                try? await Task.sleep(for: .milliseconds(450))
-                guard let uid = session.shotGeneratorBoard, session.shotGenerator == nil else { return }
-                let model = ShotGeneratorModel(session: session, boardUID: uid)
-                withAnimation(.easeOut(duration: 0.25)) { session.shotGenerator = model }
-            }
-        }
     }
 }

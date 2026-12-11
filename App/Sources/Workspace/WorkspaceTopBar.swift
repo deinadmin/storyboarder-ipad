@@ -1,7 +1,8 @@
 import SwiftUI
 import StoryboardKit
 
-/// Floating glass chrome: back, title + position, and the Draw / Boards / Play switch.
+/// Floating glass chrome: back, title + position (in the Shot Generator, its board picker), the
+/// Draw / Boards / Shot Generator switch, and the mode's actions.
 struct WorkspaceTopBar: View {
     @Environment(ProjectSession.self) private var session
     @Environment(ScriptSession.self) private var script: ScriptSession?
@@ -11,10 +12,13 @@ struct WorkspaceTopBar: View {
     /// icons change together with the rest of the room rather than while Boards is being built.
     var mode: WorkspaceMode
     @State private var width: CGFloat = 0
+    @State private var confirmingClose = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            Button { dismiss() } label: {
+            Button {
+                if session.shotGenerator?.unsaved.isEmpty == false { confirmingClose = true } else { dismiss() }
+            } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 44, height: 44)
@@ -22,27 +26,43 @@ struct WorkspaceTopBar: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("Projects")
+            .confirmationDialog("Close without saving your shots?", isPresented: $confirmingClose, titleVisibility: .visible) {
+                Button("Close Without Saving", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) {}
+            } message: {
+                Text("Some boards have Shot Generator changes that weren’t saved to the board.")
+            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(script?.script.title ?? session.name)
                     .font(Theme.title(19))
                     .lineLimit(1)
-                Text(positionLine)
-                    .font(Theme.mono(11))
-                    .opacity(0.55)
-                    .contentTransition(.numericText())
+                ZStack(alignment: .leading) {
+                    if mode == .shotGenerator {
+                        SGBoardPicker()
+                            .transition(.opacity)
+                    } else {
+                        Text(positionLine)
+                            .contentTransition(.numericText())
+                            .transition(.opacity)
+                    }
+                }
+                .font(Theme.mono(11))
+                .opacity(0.55)
             }
             .roomForeground(dim)
 
             Spacer(minLength: 20)
 
-            // Narrow windows (smaller iPads, portrait, Split View): icons only, so the title keeps its room.
-            ModeSwitcher(iconsOnly: width < 1100)
+            // Narrow windows (smaller iPads, portrait, Split View): icons only, so the title keeps
+            // its room. The Shot Generator's labelled save buttons need more of it.
+            ModeSwitcher(iconsOnly: width < (mode == .shotGenerator ? 1320 : 1100))
 
             Spacer(minLength: 20)
 
             EditorActions(mode: mode)
                 .frame(minWidth: 320, alignment: .trailing)
+                .layoutPriority(1)
         }
         .padding(.horizontal, 24)
         .padding(.top, 12)
@@ -56,7 +76,7 @@ struct WorkspaceTopBar: View {
     }
 }
 
-/// Draw / Boards / Play. Tap a mode, or slide along the switcher: like the tab bar, the grey
+/// Draw / Boards / Shot Generator. Tap a mode, or slide along the switcher: like the tab bar, the grey
 /// pill lifts off as a see-through glass lens that rides the finger, and on lift glides onto
 /// the mode under it and settles back into the pill.
 struct ModeSwitcher: View {
@@ -72,14 +92,16 @@ struct ModeSwitcher: View {
     private let items: [(WorkspaceMode, String, String)] = [
         (.draw, "Draw", "pencil.tip"),
         (.overview, "Boards", "square.grid.2x2"),
-        (.screening, "Play", "play.fill"),
+        (.shotGenerator, "Shot Generator", "cube.transparent"),
     ]
 
     var body: some View {
         let slots = items.compactMap { frames[$0.0] }
+        // Play has no tab: while it's up (the bar sliding away), the tab it was opened from stays lit.
+        let current = session.mode == .screening ? session.modeBeforePlay : session.mode
         LensBar(axis: .horizontal, shape: .capsule,
                 slots: slots.count == items.count ? slots : [],
-                selected: items.firstIndex { $0.0 == session.mode } ?? 0,
+                selected: items.firstIndex { $0.0 == current } ?? 0,
                 content: { labels(tinted: $0) },
                 onEnd: { target, _ in
                     let mode = items[target].0
@@ -114,7 +136,8 @@ struct ModeSwitcher: View {
     }
 }
 
-/// Undo/redo and canvas toggles.
+/// Undo/redo, Play, and the mode's own actions: canvas toggles in Draw, printing in Boards,
+/// saving the shot in the Shot Generator.
 struct EditorActions: View {
     @Environment(ProjectSession.self) private var session
     var mode: WorkspaceMode
@@ -128,30 +151,28 @@ struct EditorActions: View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 HStack(spacing: 0) {
-                    iconButton("arrow.uturn.backward", "Undo", enabled: session.history.canUndo) { session.undo() }
-                    iconButton("arrow.uturn.forward", "Redo", enabled: session.history.canRedo) { session.redo() }
+                    if mode == .shotGenerator {
+                        // The shot's own history: board edits stay in Draw's.
+                        let shot = session.shotGenerator
+                        iconButton("arrow.uturn.backward", "Undo", enabled: shot?.canUndo == true) { shot?.undo() }
+                        iconButton("arrow.uturn.forward", "Redo", enabled: shot?.canRedo == true) { shot?.redo() }
+                    } else {
+                        iconButton("arrow.uturn.backward", "Undo", enabled: session.history.canUndo) { session.undo() }
+                        iconButton("arrow.uturn.forward", "Redo", enabled: session.history.canRedo) { session.redo() }
+                    }
                 }
                 .glassEffect(.regular.interactive(), in: .capsule)
 
-                if mode == .draw {
-                    iconButton(session.onionSkin ? "circle.lefthalf.filled.righthalf.striped.horizontal" : "circle.lefthalf.striped.horizontal",
-                               "Onion Skin", enabled: true, active: session.onionSkin) {
-                        withAnimation(Theme.snap) { session.onionSkin.toggle() }
-                    }
-                    .modeGlass()
+                iconButton("play.fill", "Play", enabled: !session.boards.isEmpty) { session.togglePlayback() }
+                    .glassEffect(.regular.interactive(), in: .circle)
 
+                if mode == .draw {
                     GuidesMenu(ink: ink)
                         .modeGlass()
 
                     ImportMenu()
                         .foregroundStyle(ink)
                         .modeGlass()
-
-                    iconButton("cube.transparent", "Shot Generator", enabled: session.currentBoard != nil,
-                               active: session.currentBoard?.shotGeneratorData != nil) {
-                        session.openShotGenerator()
-                    }
-                    .modeGlass()
 
                     iconButton("square.3.layers.3d", "Layers", enabled: true, active: showLayers || !session.hiddenLayers.isEmpty) {
                         showLayers.toggle()
@@ -185,9 +206,44 @@ struct EditorActions: View {
                     }
                     .modeGlass()
                 }
+                if mode == .shotGenerator {
+                    let shot = session.shotGenerator
+                    let ready = shot != nil && shot?.saving == false
+                    SGMoreMenu(ink: ink)
+                        .modeGlass()
+
+                    labelButton("Insert as New Board", "rectangle.stack.badge.plus", enabled: ready) {
+                        Task { await shot?.insertAsNewBoard() }
+                    }
+                    .modeCapsule()
+
+                    labelButton("Save to Board", "square.and.arrow.down", enabled: ready, prominent: true) {
+                        Task { await shot?.saveToBoard() }
+                    }
+                    .modeCapsule(tint: Theme.tally)
+                }
             }
         }
         .animation(.smooth(duration: 0.28), value: mode)
+    }
+
+    /// A labelled toolbar button (the Shot Generator's saves). Prominent: white on the tally tint.
+    private func labelButton(_ title: String, _ symbol: String, enabled: Bool, prominent: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .foregroundStyle(prominent ? .white : ink)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .help(title)
     }
 
     private func iconButton(_ symbol: String, _ label: String, enabled: Bool, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -216,6 +272,13 @@ private extension View {
     /// left behind for a few frames after its icon had gone.
     func modeGlass() -> some View {
         glassEffect(.regular.interactive(), in: .circle)
+            .glassEffectTransition(.materialize)
+            .transition(.opacity)
+    }
+
+    /// `modeGlass()` for a labelled capsule, optionally tinted.
+    func modeCapsule(tint: Color? = nil) -> some View {
+        glassEffect(tint.map { Glass.regular.tint($0).interactive() } ?? .regular.interactive(), in: .capsule)
             .glassEffectTransition(.materialize)
             .transition(.opacity)
     }

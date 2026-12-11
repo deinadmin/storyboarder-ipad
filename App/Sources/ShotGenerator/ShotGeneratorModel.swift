@@ -56,15 +56,51 @@ final class ShotGeneratorModel {
 
     var board: Board? { session.boards.first { $0.uid == boardUID } }
 
-    /// Opens another board's scene (keeping unsaved edits is the caller's choice).
-    func switchBoard(_ uid: String) {
+    /// Unsaved edits to other boards' scenes, kept while you look at another board so switching
+    /// boards is instant and loses nothing. Saving a board's shot clears its draft.
+    private struct Draft {
+        var scene: SGScene
+        var undo: [SGScene]
+        var redo: [SGScene]
+    }
+    @ObservationIgnored private var drafts: [String: Draft] = [:]
+    /// Board UIDs with unsaved edits (the current one included), for the board picker.
+    private(set) var unsaved: Set<String> = []
+    /// Set while Insert as New Board adds the board: the scene being edited moves to it as is.
+    @ObservationIgnored private var inserting = false
+    /// The Shot Explorer sheet is up.
+    var exploring = false
+
+    /// Shows the scene of the board with `uid` (the current board, which the session follows),
+    /// parking unsaved edits to the one shown until now.
+    func follow(_ uid: String) {
         guard uid != boardUID else { return }
+        if inserting { boardUID = uid; return }
+        if dirty { drafts[boardUID] = Draft(scene: scene, undo: undoStack, redo: redoStack) }
         boardUID = uid
-        scene = Self.loadScene(session: session, uid: uid)
-        selection = []
-        undoStack = []; redoStack = []; updateUndo()
+        if let draft = drafts.removeValue(forKey: uid) {
+            scene = draft.scene
+            undoStack = draft.undo; redoStack = draft.redo
+            dirty = true
+        } else {
+            scene = Self.loadScene(session: session, uid: uid)
+            undoStack = []; redoStack = []
+            dirty = false
+        }
+        endCoalescing()
+        updateUndo()
+        selectedBone = nil
+        if selection.isEmpty { render() } else { selection = [] }    // clearing it renders
+    }
+
+    /// Throws away unsaved edits to this board's scene.
+    func revertToSaved() {
+        scene = Self.loadScene(session: session, uid: boardUID)
+        undoStack = []; redoStack = []
         dirty = false
-        render()
+        endCoalescing()
+        updateUndo()
+        if selection.isEmpty { render() } else { selection = [] }
     }
 
     // MARK: rendering
@@ -115,6 +151,9 @@ final class ShotGeneratorModel {
     private func updateUndo() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
+        var marks = Set(drafts.keys)
+        if dirty { marks.insert(boardUID) }
+        if marks != unsaved { unsaved = marks }
     }
 
     /// Changes one object.
@@ -642,6 +681,7 @@ final class ShotGeneratorModel {
         guard let shot = await renderShot() else { toast = "Couldn’t render the shot"; return }
         if await session.saveShot(data: scene.data, image: shot.image, plot: shot.plot, toBoard: boardUID) {
             dirty = false
+            updateUndo()
             toast = "Saved to Board \(board?.number ?? 0)"
         } else {
             toast = "Couldn’t save the shot"
@@ -653,9 +693,15 @@ final class ShotGeneratorModel {
         saving = true
         defer { saving = false }
         guard let shot = await renderShot() else { toast = "Couldn’t render the shot"; return }
-        if let uid = await session.insertShot(data: scene.data, image: shot.image, plot: shot.plot) {
+        // The new board becomes the current one: the scene goes with it rather than being
+        // swapped for the new board's empty stage.
+        inserting = true
+        let inserted = await session.insertShot(data: scene.data, image: shot.image, plot: shot.plot)
+        inserting = false
+        if let uid = inserted {
             boardUID = uid
             dirty = false
+            updateUndo()
             toast = "Inserted Board \(board?.number ?? 0)"
         } else {
             toast = "Couldn’t insert the shot"

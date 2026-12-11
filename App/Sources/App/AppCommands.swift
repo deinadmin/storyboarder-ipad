@@ -85,12 +85,17 @@ struct StoryboarderCommands: Commands {
     /// Board and tool commands. Off while typing, so single keys (N, D, 1–7, arrows, space)
     /// reach the text field instead.
     private var board: ProjectSession? {
-        guard let session, !session.editingText, session.shotGeneratorBoard == nil else { return nil }
+        guard let session = workspace, session.mode != .shotGenerator else { return nil }
         return session
     }
-    /// The Shot Generator, when it's open and not typing.
-    private var shot: ShotGeneratorModel? {
+    /// The project, whatever the mode, when not typing: switching modes and playing.
+    private var workspace: ProjectSession? {
         guard let session, !session.editingText else { return nil }
+        return session
+    }
+    /// The Shot Generator, when it's the mode on screen and not typing.
+    private var shot: ShotGeneratorModel? {
+        guard let session = workspace, session.mode == .shotGenerator else { return nil }
         return session.shotGenerator
     }
     /// Board clipboard: also off while a lasso selection is up.
@@ -220,13 +225,13 @@ struct StoryboarderCommands: Commands {
     private var navigation: some Commands {
         CommandMenu("Navigation") {
             // Space and bare ←/→ are handled by the workspace: iPadOS keeps them from menu key commands.
-            Button(board?.screening.isPlaying == true ? "Pause" : "Play") { board?.togglePlayback() }
-                .disabled(board == nil)
+            Button(workspace?.screening.isPlaying == true ? "Pause" : "Play") { workspace?.togglePlayback() }
+                .disabled(workspace == nil)
             Divider()
-            Button("Previous Board") { if let board { withAnimation(Theme.snap) { board.step(-1) } } }
-                .disabled(board.map { $0.currentIndex == 0 } ?? true)
-            Button("Next Board") { if let board { withAnimation(Theme.snap) { board.step(1) } } }
-                .disabled(board.map { $0.currentIndex >= $0.boards.count - 1 } ?? true)
+            Button("Previous Board") { if let workspace { withAnimation(Theme.snap) { workspace.step(-1) } } }
+                .disabled(workspace.map { $0.currentIndex == 0 } ?? true)
+            Button("Next Board") { if let workspace { withAnimation(Theme.snap) { workspace.step(1) } } }
+                .disabled(workspace.map { $0.currentIndex >= $0.boards.count - 1 } ?? true)
             Button("Previous Scene") { script?.step(-1) }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
                 .disabled(board == nil || script.map { $0.sceneIndex == 0 } ?? true)
@@ -317,11 +322,11 @@ struct StoryboarderCommands: Commands {
 
     @CommandsBuilder private var view: some Commands {
         CommandGroup(before: .toolbar) {
-            ForEach([(WorkspaceMode.draw, "Draw", "1"), (.overview, "Boards", "2"), (.screening, "Play", "3")], id: \.0) { mode, title, key in
-                Toggle(title, isOn: Binding(get: { session?.mode == mode }, set: { _ in board?.mode = mode }))
+            ForEach([(WorkspaceMode.draw, "Draw", "1"), (.overview, "Boards", "2"), (.shotGenerator, "Shot Generator", "3")], id: \.0) { mode, title, key in
+                Toggle(title, isOn: Binding(get: { session?.mode == mode }, set: { _ in workspace?.mode = mode }))
                     .keyboardShortcut(KeyEquivalent(Character(key)), modifiers: .command)
             }
-            .disabled(board == nil)
+            .disabled(workspace == nil)
             Divider()
             ForEach(Guide.allCases) { guide in
                 Toggle("\(guide.title) Guide", isOn: Binding(
@@ -346,8 +351,8 @@ struct StoryboarderCommands: Commands {
                 }
             }))
             .keyboardShortcut("i", modifiers: .command)
-            .disabled(session == nil || session?.mode != .draw || session?.shotGeneratorBoard != nil)
-            if let script, session?.shotGeneratorBoard == nil {
+            .disabled(session == nil || session?.mode != .draw)
+            if let script {
                 Toggle("Script", isOn: Binding(get: { script.showPanel && session?.showInspector != true }, set: { on in
                     guard let session else { return }
                     withAnimation(Theme.morph) {
@@ -358,10 +363,6 @@ struct StoryboarderCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(session?.mode != .draw)
             }
-            Divider()
-            Button("Shot Generator") { board?.openShotGenerator() }
-                .keyboardShortcut("k", modifiers: .command)
-                .disabled(board?.currentBoard == nil)
             Divider()
         }
     }
