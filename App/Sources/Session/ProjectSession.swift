@@ -46,6 +46,10 @@ final class ProjectSession {
     var previousTool: Tool = .pencil
     var isStroking = false
     var showInspector = false
+    #if os(macOS)
+    /// The live canvas, for the View menu's zoom commands.
+    @ObservationIgnored weak var canvasView: CanvasView?
+    #endif
     /// The Shot Generator's right column (inspector and map) is open.
     var sgSidebar = true
     /// A text field has focus: single-key shortcuts (space, N, arrows) must leave keys alone.

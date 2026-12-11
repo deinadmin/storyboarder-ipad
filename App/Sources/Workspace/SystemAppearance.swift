@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 extension View {
     /// Calls `action` with the device's own light/dark setting now, and again the moment it
@@ -11,6 +15,39 @@ extension View {
     }
 }
 
+#if os(macOS)
+/// On the Mac the system appearance lives on the application, which a window's
+/// `preferredColorScheme` never touches: watch it there.
+private struct SystemAppearanceObserver: View {
+    var action: (ColorScheme) -> Void
+    @State private var observer = AppearanceObserver()
+
+    var body: some View {
+        Color.clear
+            .onAppear {
+                observer.action = action
+                observer.start()
+            }
+            .onDisappear { observer.stop() }
+    }
+}
+
+@MainActor
+private final class AppearanceObserver {
+    var action: ((ColorScheme) -> Void)?
+    private var token: NSKeyValueObservation?
+
+    func start() {
+        guard token == nil else { return }
+        token = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] app, _ in
+            let scheme: ColorScheme = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+            DispatchQueue.main.async { self?.action?(scheme) }
+        }
+    }
+
+    func stop() { token = nil }
+}
+#else
 private struct SystemAppearanceObserver: UIViewRepresentable {
     var action: (ColorScheme) -> Void
 
@@ -47,3 +84,4 @@ private struct SystemAppearanceObserver: UIViewRepresentable {
         }
     }
 }
+#endif

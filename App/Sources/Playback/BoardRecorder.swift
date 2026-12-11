@@ -32,9 +32,11 @@ final class BoardRecorder {
             return
         }
         do {
+            #if os(iOS)
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
             try session.setActive(true)
+            #endif
             try? FileManager.default.removeItem(at: url)
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,

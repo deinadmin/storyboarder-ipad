@@ -11,6 +11,7 @@ import ShotKit
 ///   things by accident.
 /// - Two-finger drag: truck and pedestal the camera. Pinch: dolly in and out.
 /// - Twist: turn the selection; with nothing selected, orbit the camera around what it sees.
+#if os(iOS)
 struct SGViewportView: UIViewRepresentable {
     let model: ShotGeneratorModel
     /// The camera's frame inside this view, and the view's size: the view runs on past the
@@ -67,11 +68,7 @@ struct SGViewportView: UIViewRepresentable {
 
         /// The object (or its group) a point lands on. Locked ones can't be picked here, only
         /// from the scene list.
-        private func pick(_ p: CGPoint) -> SGObject? {
-            guard let id = viewport.object(at: p), let o = model.scene[id], !o.locked else { return nil }
-            if let g = o.group, let group = model.scene[g] { return group.locked ? nil : group }
-            return o
-        }
+        private func pick(_ p: CGPoint) -> SGObject? { model.pickable(at: p) }
 
         @objc func tap(_ g: UITapGestureRecognizer) {
             let p = g.location(in: g.view)
@@ -91,6 +88,7 @@ struct SGViewportView: UIViewRepresentable {
             let p = g.location(in: g.view)
             switch g.state {
             case .began:
+                model.hover(at: nil)    // dragging, not selecting
                 lastPan = g.translation(in: g.view)
                 let start = CGPoint(x: p.x - lastPan.x, y: p.y - lastPan.y)
                 if let o = pick(start), model.selection.contains(o.id), !o.locked, o.type != .attachable {
@@ -193,7 +191,13 @@ struct SGViewportView: UIViewRepresentable {
             }
         }
 
-        @objc func hover(_ g: UIHoverGestureRecognizer) {}
+        /// A trackpad or mouse pointer: outline what a click would select.
+        @objc func hover(_ g: UIHoverGestureRecognizer) {
+            switch g.state {
+            case .began, .changed: model.hover(at: g.location(in: g.view))
+            default: model.hover(at: nil)
+            }
+        }
 
         func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool {
             let pairs: [(AnyClass, AnyClass)] = [
@@ -208,12 +212,35 @@ struct SGViewportView: UIViewRepresentable {
     }
 }
 
+#endif
+
+extension ShotGeneratorModel {
+    /// The object (or its group) a click at a point would select. Locked ones can't be picked
+    /// in the view, only from the scene list.
+    func pickable(at p: CGPoint) -> SGObject? {
+        guard let id = viewport.object(at: p), let o = scene[id], !o.locked else { return nil }
+        if let g = o.group, let group = scene[g] { return group.locked ? nil : group }
+        return o
+    }
+
+    /// Outlines what a click at the pointer would select (a whole group together), or
+    /// nothing with `nil`: the pointer left, or a press or drag began.
+    func hover(at p: CGPoint?) {
+        guard let p, let o = pickable(at: p) else { viewport.setHovered([]); return }
+        var ids: Set<String> = [o.id]
+        if o.type == .group { ids.formUnion(scene.all.filter { $0.group == o.id }.map(\.id)) }
+        viewport.setHovered(ids)
+    }
+}
+
 /// Draggable joint handles over the selected character (inverse kinematics), plus a tap to
 /// pick a bone for fine rotation in the inspector.
 struct SGPoseHandlesView: View {
     @Environment(ShotGeneratorModel.self) private var model
     @Environment(\.sgShotFrame) private var shotFrame
     @State private var active: String?
+    /// The joint under a pointer: its knob darkens a touch to show it can be grabbed.
+    @State private var hoveredJoint: String?
     @State private var plane: (point: SIMD3<Float>, normal: SIMD3<Float>)?
 
     var body: some View {
@@ -233,8 +260,14 @@ struct SGPoseHandlesView: View {
                             .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
                             .frame(width: handleSize(handle), height: handleSize(handle))
                             .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                            .brightness(hoveredJoint == handle.bone && active == nil ? -0.18 : 0)
+                            .animation(.easeOut(duration: 0.12), value: hoveredJoint)
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
+                            .onHover { inside in
+                                if inside { hoveredJoint = handle.bone }
+                                else if hoveredJoint == handle.bone { hoveredJoint = nil }
+                            }
                             .position(p)
                             .onTapGesture { model.selectedBone = handle.bone }
                             .gesture(drag(handle, character: c.id, start: world))
@@ -268,7 +301,7 @@ struct SGPoseHandlesView: View {
                     let cam = model.activeCamera?.orientation.act(SIMD3<Float>(0, 0, -1)) ?? [0, 0, -1]
                     plane = (start, cam)
                 }
-                guard let plane, let ray = model.viewport.arView.ray(through: v.location) else { return }
+                guard let plane, let ray = model.viewport.ray(through: v.location) else { return }
                 let denom = simd_dot(ray.direction, plane.normal)
                 guard abs(denom) > 1e-5 else { return }
                 let t = simd_dot(plane.point - ray.origin, plane.normal) / denom

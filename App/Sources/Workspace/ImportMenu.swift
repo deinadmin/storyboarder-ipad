@@ -15,6 +15,7 @@ struct ImportRequest: Equatable {
 struct ImportMenu: View {
     @Environment(ProjectSession.self) private var session
     @Environment(ScriptSession.self) private var script: ScriptSession?
+    var ink: Color = .primary
 
     var body: some View {
         Menu {
@@ -38,13 +39,13 @@ struct ImportMenu: View {
                 Button("Paste", systemImage: "doc.on.clipboard") { Task { await session.paste() } }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
+            #if os(macOS)
+            ToolbarGlyph(title: "Import", symbol: "square.and.arrow.down.on.square")
+            #else
+            ToolbarGlyph(title: "More Options", symbol: "ellipsis", ink: ink)
+            #endif
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .toolbarMenuChrome()
         .accessibilityLabel("More Options")
         .help("More Options")
     }

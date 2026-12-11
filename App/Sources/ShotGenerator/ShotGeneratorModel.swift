@@ -8,6 +8,8 @@ import StoryboardKit
 /// undo, and every edit the UI can make.
 @Observable
 final class ShotGeneratorModel {
+    /// The camera keys being held down (see `handleKey`).
+    @ObservationIgnored var heldKeys = SGHeldKeys()
     let session: ProjectSession
     private(set) var boardUID: String
     private(set) var scene: SGScene

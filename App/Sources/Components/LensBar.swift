@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 import UIKit
 
@@ -333,3 +334,4 @@ enum LiquidLens {
         lens.setValue(value, forKey: key)
     }
 }
+#endif

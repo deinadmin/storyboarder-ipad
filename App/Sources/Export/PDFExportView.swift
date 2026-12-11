@@ -1,5 +1,10 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+import PDFKit
+#else
 import UIKit
+#endif
 import StoryboardKit
 import ExportKit
 
@@ -86,6 +91,15 @@ struct PDFExportView: View {
 
     private static let prefsKey = "printProjectState"
 
+    /// Where the close button sits from the sheet's corner. On the Mac the gaps are equal so the
+    /// circle sits concentric with the window's rounded corner; on iPad it lines up with the
+    /// workspace's back button.
+    #if os(macOS)
+    private static let closeInset = (top: CGFloat(14), leading: CGFloat(14))
+    #else
+    private static let closeInset = (top: CGFloat(13), leading: CGFloat(24))
+    #endif
+
     var body: some View {
         HStack(spacing: 0) {
             previewPane
@@ -125,10 +139,13 @@ struct PDFExportView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+                    .buttonStyle(.plain)   // just the glass circle; macOS would add a bezel inside it
                     .glassEffect(.regular.interactive(), in: .circle)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
             }
+            .padding(.horizontal, Self.closeInset.leading)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(0..<pageCount, id: \.self) { index in
@@ -142,9 +159,10 @@ struct PDFExportView: View {
             .scrollPosition(id: $page)
             .scrollIndicators(.hidden)
             pagination
+                .padding(.horizontal, 24)
         }
-        .padding([.horizontal, .bottom], 24)
-        .padding(.top, 13)   // level with the workspace's back button
+        .padding(.bottom, 24)
+        .padding(.top, Self.closeInset.top)
         .frame(maxWidth: .infinity)
     }
 
@@ -168,7 +186,7 @@ struct PDFExportView: View {
             .animation(.easeInOut(duration: 0.2), value: stale)
             .animation(.spring(duration: 0.45, bounce: 0.2), value: config.orientation)
         }
-        .padding(.horizontal, 30)
+        .padding(.horizontal, 54)   // the scroll view runs edge to edge so the shadow has room to fall off
         .padding(.top, 40)
         .padding(.bottom, 44)   // room for the (downward-offset) shadow inside the scroll view's clip
     }
@@ -234,17 +252,22 @@ struct PDFExportView: View {
         guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider),
               let page = doc.page(at: 1) else { return nil }
         let box = page.getBoxRect(.mediaBox)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: box.size, format: format).image { r in
-            PlatformColor.white.setFill()
-            r.fill(CGRect(origin: .zero, size: box.size))
-            let ctx = r.cgContext
-            ctx.translateBy(x: 0, y: box.height)
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.drawPDFPage(page)
-        }
+        let w = Int(box.width * scale), h = Int(box.height * scale)
+        guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -box.minX, y: -box.minY)
+        ctx.drawPDFPage(page)
+        guard let cg = ctx.makeImage() else { return nil }
+        #if os(macOS)
+        return NSImage(cgImage: cg, size: box.size)
+        #else
+        return UIImage(cgImage: cg, scale: scale, orientation: .up)
+        #endif
     }
 
     // MARK: Settings
@@ -274,6 +297,7 @@ struct PDFExportView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .fullWidthSegments()
                 }
 
                 Section("Layout") {
@@ -283,6 +307,7 @@ struct PDFExportView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .fullWidthSegments()
                     HStack {
                         Text("Grid")
                         Spacer()
@@ -398,6 +423,25 @@ struct PDFExportView: View {
         busy = true
         defer { busy = false }
         guard let data = await fullPDF() else { return }
+        #if os(macOS)
+        // The Mac way: ask where it goes, then show it there.
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = PDFExporter.exportFilename(project)
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        let window = NSApp.keyWindow
+        let response = if let window { await panel.beginSheetModal(for: window) } else { panel.runModal() }
+        guard response == .OK, let target = panel.url else { return }
+        do {
+            try data.write(to: target, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        } catch {
+            exportError = error.localizedDescription
+        }
+        _ = root
+        return
+        #else
         let url = root.appending(path: "exports", directoryHint: .isDirectory)
             .appending(path: PDFExporter.exportFilename(project))
         do {
@@ -407,6 +451,7 @@ struct PDFExportView: View {
         } catch {
             exportError = error.localizedDescription
         }
+        #endif
     }
 
     private func printPDF() async {
@@ -414,6 +459,24 @@ struct PDFExportView: View {
         busy = true
         defer { busy = false }
         guard let data = await fullPDF() else { return }
+        #if os(macOS)
+        guard let document = PDFDocument(data: data) else { return }
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        let portrait = CGSize(width: min(config.pageSize.width, config.pageSize.height),
+                              height: max(config.pageSize.width, config.pageSize.height))
+        info.paperSize = portrait
+        info.orientation = config.orientation == .landscape ? .landscape : .portrait
+        info.jobDisposition = .spool
+        guard let operation = document.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else { return }
+        operation.jobTitle = project.baseName
+        operation.showsPrintPanel = true
+        operation.showsProgressPanel = true
+        if let window = NSApp.keyWindow {
+            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        } else {
+            operation.run()
+        }
+        #else
         let info = UIPrintInfo.printInfo()
         info.jobName = project.baseName
         info.outputType = .general
@@ -424,6 +487,7 @@ struct PDFExportView: View {
         PaperMatcher.shared.pageSize = config.pageSize
         controller.delegate = PaperMatcher.shared
         controller.present(animated: true)
+        #endif
     }
 
     // MARK: Remembered settings (desktop prefs `printProjectState`)
@@ -439,6 +503,7 @@ struct PDFExportView: View {
     }
 }
 
+#if os(iOS)
 /// Asks the printer for paper matching the PDF's pages (A4 or Letter, either way round), as
 /// desktop passes its paper size to the print job.
 final class PaperMatcher: NSObject, UIPrintInteractionControllerDelegate {
@@ -451,10 +516,61 @@ final class PaperMatcher: NSObject, UIPrintInteractionControllerDelegate {
     }
 }
 
+#endif
+
+extension View {
+    /// Segments share the row's whole width, like the iPad's; macOS otherwise sizes them to fit.
+    @ViewBuilder func fullWidthSegments() -> some View {
+        #if os(macOS)
+        self.buttonSizing(.flexible)
+            .controlSize(.large)
+            .frame(maxWidth: .infinity)
+        #else
+        self
+        #endif
+    }
+}
+
 extension URL: @retroactive Identifiable {
     public var id: String { absoluteString }
 }
 
+#if os(macOS)
+/// Saved files, ready to go: share them, or find them in Finder.
+struct ShareSheet: View {
+    var urls: [URL]
+    init(url: URL) { urls = [url] }
+    init(urls: [URL]) { self.urls = urls }
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: urls.first?.path ?? ""))
+                    .resizable().frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) Files")
+                        .font(.headline).lineLimit(2)
+                    Text("Saved").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting(urls)
+                    dismiss()
+                }
+                Spacer()
+                ShareLink(items: urls) { Label("Share…", systemImage: "square.and.arrow.up") }
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+
+    func presentationDetents(_ detents: Set<PresentationDetent>) -> Self { self }
+}
+#else
 /// The system share sheet for saved files.
 struct ShareSheet: UIViewControllerRepresentable {
     var urls: [URL]
@@ -465,3 +581,4 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
+#endif

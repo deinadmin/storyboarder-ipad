@@ -19,7 +19,7 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
 
     /// Space kept clear around the fitted canvas (for floating chrome).
     public var fitInsets: UIEdgeInsets = UIEdgeInsets(top: 96, left: 112, bottom: 136, right: 112) {
-        didSet { if !userMovedViewport { resetViewport(animated: window != nil) } }
+        didSet { guard fitInsets != oldValue else { return }; if !userMovedViewport { resetViewport(animated: window != nil) } }
     }
 
     // Callbacks to the app.
@@ -423,6 +423,9 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
         var pressure: Float
         if touch.type == .pencil, touch.maximumPossibleForce > 0 {
             pressure = Float(touch.force / touch.maximumPossibleForce)
+        } else if touch.type == .indirectPointer {
+            // A trackpad or mouse: one fixed pressure, so the line matches the brush preview.
+            pressure = CanvasEngine.pointerPressure
         } else if traitCollection.forceTouchCapability == .available, touch.maximumPossibleForce > 0, touch.force > 0 {
             pressure = Float(touch.force / touch.maximumPossibleForce)
         } else {

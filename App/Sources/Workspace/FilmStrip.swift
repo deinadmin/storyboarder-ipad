@@ -361,7 +361,7 @@ private struct StillTape: View {
 }
 
 /// Reorders live as a dragged frame passes over its neighbours; one undo step per drag.
-private struct ReorderDrop: DropDelegate {
+struct ReorderDrop: DropDelegate {
     let target: String
     let session: ProjectSession
     @Binding var dragging: String?

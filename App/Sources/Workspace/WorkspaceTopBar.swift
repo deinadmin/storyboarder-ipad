@@ -16,6 +16,9 @@ struct WorkspaceTopBar: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
+          // In a window (Stage Manager, windowed apps) the window controls sit in this corner:
+          // the back button and title shift right to sit just beside them, not under them.
+          HStack(alignment: .center, spacing: 14) {
             Button {
                 if session.shotGenerator?.unsaved.isEmpty == false { confirmingClose = true } else { dismiss() }
             } label: {
@@ -54,6 +57,8 @@ struct WorkspaceTopBar: View {
                 .opacity(0.55)
             }
             .roomForeground(dim)
+          }
+          .containerCornerOffset(.leading, sizeToFit: true)
 
             Spacer(minLength: 20)
 
@@ -173,8 +178,7 @@ struct EditorActions: View {
                     GuidesMenu(ink: ink)
                         .modeGlass()
 
-                    ImportMenu()
-                        .foregroundStyle(ink)
+                    ImportMenu(ink: ink)
                         .modeGlass()
 
                     iconButton("square.3.layers.3d", "Layers", enabled: true, active: showLayers || !session.hiddenLayers.isEmpty) {

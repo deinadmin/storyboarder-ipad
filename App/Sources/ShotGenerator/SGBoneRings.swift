@@ -14,6 +14,10 @@ struct SGBoneRings: View {
     var bone: String
     @State private var drag: Drag?
     @State private var move: Move?
+    /// The ring or arrow under a pointer (trackpad or mouse), drawn a little fainter to show it
+    /// can be grabbed.
+    @State private var hoverRing: Ring?
+    @State private var hoverArrow: Int?
 
     /// An arrow being dragged: the joint's start and how far it has gone along the axis.
     struct Move {
@@ -94,6 +98,13 @@ struct SGBoneRings: View {
                     }
                 }
                 .contentShape(hitShape(layout))
+                .onContinuousHover { phase in
+                    guard case .active(let p) = phase, drag == nil, move == nil else {
+                        hoverRing = nil; hoverArrow = nil; return
+                    }
+                    if let a = pickArrow(p, in: layout) { hoverArrow = a.axis; hoverRing = nil }
+                    else { hoverArrow = nil; hoverRing = pick(p, in: layout)?.0 }
+                }
                 .gesture(gesture(layout))
                 .accessibilityHidden(true)
         }
@@ -130,7 +141,10 @@ struct SGBoneRings: View {
 
     /// Draws ring outlines: back halves faint, then front halves. While one ring is active,
     /// the others step back so it reads clearly.
-    static func stroke(_ outlines: [Outline], active: Ring?, in ctx: inout GraphicsContext) {
+    /// How much a handle under the pointer fades.
+    static let hoverOpacity = 0.55
+
+    static func stroke(_ outlines: [Outline], active: Ring?, hovered: Ring? = nil, in ctx: inout GraphicsContext) {
         for front in [false, true] {
             for o in outlines {
                 var path = Path()
@@ -142,7 +156,7 @@ struct SGBoneRings: View {
                 }
                 let width: CGFloat = active == o.ring ? 4 : 2.5
                 let dimmed = active != nil && active != o.ring
-                let alpha = (front ? 1.0 : 0.28) * (dimmed ? 0.3 : 1)
+                let alpha = (front ? 1.0 : 0.28) * (dimmed ? 0.3 : 1) * (active == nil && hovered == o.ring ? hoverOpacity : 1)
                 // A dark under-stroke keeps the rings readable over light and dark scenes.
                 if front && !dimmed {
                     ctx.stroke(path, with: .color(.black.opacity(0.35)), style: StrokeStyle(lineWidth: width + 2, lineCap: .round))
@@ -233,16 +247,19 @@ struct SGBoneRings: View {
             ctx.stroke(viewRing, with: .color(Ring.view.color.opacity(0.2)), lineWidth: 2)
             for o in layout.outlines { SGObjectGizmo.dim(o, in: &ctx) }
         } else {
-            ctx.stroke(viewRing, with: .color(color(.view).opacity(activeRing == nil || activeRing == .view ? 0.9 : 0.35)),
+            let hoverFade = activeRing == nil && hoverRing == .view ? Self.hoverOpacity : 1
+            ctx.stroke(viewRing, with: .color(color(.view).opacity((activeRing == nil || activeRing == .view ? 0.9 : 0.35) * hoverFade)),
                        lineWidth: width(.view))
-            Self.stroke(layout.outlines, active: activeRing, in: &ctx)
+            Self.stroke(layout.outlines, active: activeRing, hovered: hoverRing, in: &ctx)
         }
 
         for a in layout.arrows {
             let isActive = move?.axis == a.axis
             let dimmed = (move != nil || drag != nil) && !isActive
             let color = isActive ? Color.yellow : SGObjectGizmo.axisColors[a.axis]
-            SGObjectGizmo.drawArrow(a, color: color.opacity(dimmed ? 0.3 : 1), width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
+            let hovered = move == nil && drag == nil && hoverArrow == a.axis
+            SGObjectGizmo.drawArrow(a, color: color.opacity(dimmed ? 0.3 : hovered ? Self.hoverOpacity : 1),
+                                    width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
         }
     }
 
@@ -274,6 +291,7 @@ struct SGBoneRings: View {
     private func gesture(_ layout: Layout) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onChanged { g in
+                hoverRing = nil; hoverArrow = nil
                 if drag == nil, move == nil, let a = pickArrow(g.startLocation, in: layout) {
                     move = Move(axis: a.axis, world: a.world, startWorld: layout.centerWorld, perMetre: a.perMetre)
                     model.selectedBone = bone

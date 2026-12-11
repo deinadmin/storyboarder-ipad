@@ -2,7 +2,11 @@ import Combine
 import Foundation
 import QuartzCore
 import RealityKit
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import simd
 import ShotKit
 import StoryboardKit
@@ -204,9 +208,13 @@ final class SGViewport {
     private(set) var characterJoints: [String: (rig: CharacterRig, matrices: [simd_float4x4], world: simd_float4x4)] = [:]
 
     init() {
+        #if os(macOS)
+        arView = SGMacARView(frame: CGRect(x: 0, y: 0, width: 800, height: 450))
+        #else
         arView = ARView(frame: CGRect(x: 0, y: 0, width: 800, height: 450), cameraMode: .nonAR, automaticallyConfigureSession: false)
         arView.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableGroundingShadows, .disableCameraGrain,
                                 .disableFaceMesh, .disableHDR, .disablePersonOcclusion]
+        #endif
         arView.environment.background = .color(.init(white: 0.9, alpha: 1))
         // 60 fps unless ProMotion is turned on in Settings: half the frames, half the GPU load.
         arView.__preferredFrameRate = Float(settings.sgActiveFrameRate)
@@ -258,7 +266,8 @@ final class SGViewport {
     private func warmUpShaders() {
         let holder = Entity()
         holder.position = [0, 0, -1]
-        holder.scale = SIMD3(repeating: 0.002)
+        // Far below a pixel: drawn (so the pipelines compile) but never seen.
+        holder.scale = SIMD3(repeating: 0.00005)
         camera.addChild(holder)
         let samples: [(SGObject, Bool)] = [
             (SGScene.makeCharacter(id: "warm-c0", model: "adult-female", height: 1.65, x: 0, y: 0), false),
@@ -271,7 +280,11 @@ final class SGViewport {
             let n = SGNode(id: o.id)
             holder.addChild(n.entity)
             n.update(o, viewport: self, selected: selected, shading: .outline, force: false, activeCamera: "", hideGizmos: false)
-            n.entity.components.remove(CollisionComponent.self)
+            // Outlines are sized on screen, not with the object: at full weight the selected
+            // samples showed as an orange dot in the middle of the view. Zero weight uses the
+            // same shader, drawing nothing past the body.
+            n.setOutlineScale(0)
+            n.disablePicking()
         }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -302,7 +315,9 @@ final class SGViewport {
         idleCheck = nil
         pending = nil
         view.scene.anchors.removeAll()
+        #if os(iOS)
         view.gestureRecognizers?.forEach(view.removeGestureRecognizer)
+        #endif
         view.removeFromSuperview()
         arView = nil
     }
@@ -460,6 +475,18 @@ final class SGViewport {
                     shading: shading, force: shadingChanged, activeCamera: hiddenCamera ?? "", hideGizmos: hiddenGizmos || gizmosHidden)
     }
 
+    /// The objects under the pointer (one, or a whole group): outlined softly to show a click
+    /// would select them.
+    private var hovered: Set<String> = []
+
+    func setHovered(_ ids: Set<String>) {
+        guard ids != hovered else { return }
+        for id in hovered.subtracting(ids) { nodes[id]?.setHovered(false) }
+        for id in ids.subtracting(hovered) { nodes[id]?.setHovered(true) }
+        hovered = ids
+        noteActivity()
+    }
+
     func setGizmosHidden(_ hidden: Bool) {
         gizmosHidden = hidden
         for n in nodes.values { n.setGizmoHidden(hidden) }
@@ -486,8 +513,23 @@ final class SGViewport {
 
     // MARK: hit testing
 
+    /// A top-left view point (as the app's input and overlays use) in the coordinates ARView's
+    /// own hit tests and rays expect. On the Mac, ARView is an unflipped NSView: its hit tests
+    /// count from the bottom-left, so passing top-left points mirrored every pick vertically.
+    private func arPoint(_ point: CGPoint) -> CGPoint {
+        #if os(macOS)
+        if !arView.isFlipped { return CGPoint(x: point.x, y: arView.bounds.height - point.y) }
+        #endif
+        return point
+    }
+
+    /// The camera ray through a top-left view point.
+    func ray(through point: CGPoint) -> (origin: SIMD3<Float>, direction: SIMD3<Float>)? {
+        arView.ray(through: arPoint(point))
+    }
+
     func object(at point: CGPoint) -> String? {
-        for hit in arView.hitTest(point) {
+        for hit in arView.hitTest(arPoint(point)).sorted(by: { $0.distance < $1.distance }) {
             var e: Entity? = hit.entity
             while let current = e {
                 if let tag = current.components[SGTag.self] { return tag.id }
@@ -499,7 +541,7 @@ final class SGViewport {
 
     /// Where a screen point's ray first touches a scene object, in world space.
     func surfacePoint(at point: CGPoint) -> SIMD3<Float>? {
-        for hit in arView.hitTest(point) {
+        for hit in arView.hitTest(arPoint(point)).sorted(by: { $0.distance < $1.distance }) {
             var e: Entity? = hit.entity
             while let current = e {
                 if current.components[SGTag.self] != nil { return hit.position }
@@ -511,7 +553,7 @@ final class SGViewport {
 
     /// Where a screen point's ray meets a horizontal plane at `height`.
     func groundPoint(_ point: CGPoint, height: Float = 0) -> SIMD3<Float>? {
-        guard let ray = arView.ray(through: point) else { return nil }
+        guard let ray = ray(through: point) else { return nil }
         guard abs(ray.direction.y) > 1e-4 else { return nil }
         let t = (height - ray.origin.y) / ray.direction.y
         guard t > 0 else { return nil }
@@ -543,6 +585,8 @@ final class SGViewport {
     private var liveScale: CGFloat {
         #if targetEnvironment(simulator)
         1
+        #elseif os(macOS)
+        min(settings.sgRenderQuality.scale, arView?.window?.backingScaleFactor ?? 2)
         #else
         min(settings.sgRenderQuality.scale, arView?.window?.screen.scale ?? 2)
         #endif
@@ -595,7 +639,11 @@ final class SGViewport {
         let crop = CGRect(x: shot.minX * scale, y: shot.minY * scale, width: shot.width * scale, height: shot.height * scale)
             .integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
         guard !crop.isEmpty, let cropped = cg.cropping(to: crop) else { return image }
+        #if os(macOS)
+        return NSImage(cgImage: cropped)
+        #else
         return PlatformImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
+        #endif
     }
 }
 
@@ -611,6 +659,7 @@ private final class SGNode {
     private var last: SGObject?
     private var contentKey = ""
     private var selected = false
+    private var hovered = false
     private var selectionHidden = false
     private var gizmoHidden = false
     private var shading: SGShading = .outline
@@ -626,6 +675,8 @@ private final class SGNode {
     private var pendingMorph: SGObject?
     private var morphTask: Task<Void, Never>?
     private static let morphInterval: CFTimeInterval = 0.1
+    private var collisionTask: Task<Void, Never>?
+    private var pickable = true
 
     init(id: String) {
         self.id = id
@@ -697,6 +748,7 @@ private final class SGNode {
                     skinned.jointTransforms = cachedLocals
                     for h in hulls { h.jointTransforms = cachedLocals }
                     cachedMatrices = rig.modelMatrices(cachedLocals)
+                    updateCollision(o)
                 }
                 viewport.record(character: o.id, rig: rig, matrices: cachedMatrices, world: entity.transformMatrix(relativeTo: nil) * Transform(scale: content.scale).matrix)
             }
@@ -794,18 +846,61 @@ private final class SGNode {
         case .group:
             break
         }
-        updateCollision()
+        updateCollision(o)
     }
 
-    /// Hit testing: a box around what we drew (cameras and lights use their gizmo).
-    private func updateCollision() {
-        let bounds = content.visualBounds(relativeTo: entity)
-        if bounds.isEmpty == false, bounds.extents.x.isFinite {
-            let e = simd_max(bounds.extents, SIMD3(repeating: 0.1))
-            entity.components.set(CollisionComponent(shapes: [ShapeResource.generateBox(size: e).offsetBy(translation: bounds.center)]))
-        } else {
-            entity.components.remove(CollisionComponent.self)
+    /// Hit testing, so a pick lands exactly where the object shows. A box around what we drew
+    /// goes on `content` at once (so it scales and turns with it, and cameras and lights keep
+    /// it around their gizmo); then the real surfaces replace it once they're built: each
+    /// part's own triangles, or for a character its body as it is posed.
+    private func updateCollision(_ o: SGObject) {
+        collisionTask?.cancel(); collisionTask = nil
+        guard pickable else { return }
+        let target = content
+        if target.components[CollisionComponent.self] == nil, bodies.allSatisfy({ $0.components[CollisionComponent.self] == nil }) {
+            let b = target.visualBounds(relativeTo: target)
+            if !b.isEmpty, b.extents.x.isFinite {
+                let size = simd_max(b.extents, SIMD3(repeating: 0.01))
+                target.components.set(CollisionComponent(shapes: [ShapeResource.generateBox(size: size).offsetBy(translation: b.center)]))
+            }
         }
+        switch o.type {
+        case .character:
+            // Re-posing (an IK drag) changes this every frame: the last shape stays until the
+            // pose settles for a moment.
+            guard let rig, !cachedMatrices.isEmpty else { return }
+            let matrices = cachedMatrices, morphs = o.morphTargets, order = Self.morphOrder(o)
+            collisionTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, let mesh = rig.posedMesh(morphs: morphs, order: order, matrices: matrices),
+                      let shape = try? await ShapeResource.generateStaticMesh(from: mesh),
+                      !Task.isCancelled, let self, self.content === target else { return }
+                target.components.set(CollisionComponent(shapes: [shape]))
+            }
+        case .object, .attachable, .image, .volume:
+            let parts = bodies.compactMap { b in b.model.map { (b, $0.mesh) } }
+            guard !parts.isEmpty else { return }
+            collisionTask = Task { @MainActor [weak self] in
+                var shapes: [(ModelEntity, ShapeResource)] = []
+                for (body, mesh) in parts {
+                    guard let shape = try? await ShapeResource.generateStaticMesh(from: mesh) else { return }
+                    shapes.append((body, shape))
+                }
+                guard !Task.isCancelled, let self, self.content === target else { return }
+                for (body, shape) in shapes { body.components.set(CollisionComponent(shapes: [shape])) }
+                target.components.remove(CollisionComponent.self)
+            }
+        default:
+            break
+        }
+    }
+
+    /// Takes the node out of hit testing for good (the off-screen warm-up samples).
+    func disablePicking() {
+        pickable = false
+        collisionTask?.cancel(); collisionTask = nil
+        content.components.remove(CollisionComponent.self)
+        for b in bodies { b.components.remove(CollisionComponent.self) }
     }
 
     private static func morphOrder(_ o: SGObject) -> [String] {
@@ -851,7 +946,7 @@ private final class SGNode {
             skinned.jointTransforms = cachedLocals
             hull.jointTransforms = cachedLocals
         }
-        updateCollision()
+        updateCollision(o)
     }
 
     private func style(_ o: SGObject) {
@@ -867,12 +962,24 @@ private final class SGNode {
                 body.model?.materials = [SGMaterials.surface(texture: part.texture, color: part.color, tint: tint, shading: shading, grayscale: false)]
             }
         }
-        let showHull = shading == .outline || selected
+        applyOutline()
+    }
+
+    /// The outline (and a camera's or light's helper) for the node's state: selected, under
+    /// the pointer, or neither. Hidden selection (a shot being rendered) shows neither.
+    private func applyOutline() {
+        let state: SGMaterials.OutlineState = selectionHidden ? .plain : selected ? .selected : hovered ? .hovered : .plain
         for hull in hulls {
-            hull.model?.materials = [SGMaterials.outline(selected: selected, scale: outlineScale)]
-            hull.isEnabled = showHull && !selectionHidden
+            hull.model?.materials = [SGMaterials.outline(state, scale: outlineScale)]
+            hull.isEnabled = shading == .outline || state != .plain
         }
-        if let gizmo { SGGizmos.highlight(gizmo, selected: selected) }
+        if let gizmo { SGGizmos.highlight(gizmo, state: state) }
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard hovered != self.hovered else { return }
+        self.hovered = hovered
+        applyOutline()
     }
 
     private var outlineScale: Float = 1
@@ -880,9 +987,7 @@ private final class SGNode {
     func setOutlineScale(_ scale: Float) {
         guard scale != outlineScale else { return }
         outlineScale = scale
-        for hull in hulls {
-            hull.model?.materials = [SGMaterials.outline(selected: selected && !selectionHidden, scale: scale)]
-        }
+        applyOutline()
     }
 
     func setGizmoHidden(_ hidden: Bool) {
@@ -893,11 +998,7 @@ private final class SGNode {
 
     func setSelectionHidden(_ hidden: Bool) {
         selectionHidden = hidden
-        let showHull = shading == .outline || (selected && !hidden)
-        for hull in hulls {
-            hull.model?.materials = [SGMaterials.outline(selected: selected && !hidden, scale: outlineScale)]
-            hull.isEnabled = showHull
-        }
+        applyOutline()
     }
 }
 
@@ -933,11 +1034,22 @@ enum SGMaterials {
 
     /// An outline, `scale` times the desktop's weight: the live view passes the shot's share
     /// of its height, so outlines measure against the shot frame as the desktop's do.
-    static func outline(selected: Bool, scale: Float = 1) -> any RealityKit.Material {
-        // Two materials per scale, made once (the scale changes only with the layout).
-        let key = OutlineKey(selected: selected, scale: Int((scale * 1000).rounded()))
+    enum OutlineState: Hashable { case plain, hovered, selected }
+
+    /// The hover outline: the selection's orange, paler, so it reads as "click to select"
+    /// rather than "selected".
+    static let hoverColor = PlatformColor(red: 0.98, green: 0.66, blue: 0.52, alpha: 1)
+
+    static func outline(_ state: OutlineState, scale: Float = 1) -> any RealityKit.Material {
+        // Three materials per scale, made once (the scale changes only with the layout).
+        let key = OutlineKey(state: state, scale: Int((scale * 1000).rounded()))
         if let m = outlines[key] { return m }
-        let m = makeOutline(selected ? PlatformColor(Theme.tally) : .black, thickness: outlineThickness * Float(key.scale) / 1000)
+        let color: PlatformColor = switch state {
+        case .plain: .black
+        case .hovered: hoverColor
+        case .selected: PlatformColor(Theme.tally)
+        }
+        let m = makeOutline(color, thickness: outlineThickness * Float(key.scale) / 1000)
         outlines[key] = m
         return m
     }
@@ -945,7 +1057,7 @@ enum SGMaterials {
     /// Outline weight as a share of the shot's clip space: a touch lighter than the desktop's
     /// 0.008 (`outlineMaterial.js`).
     static let outlineThickness: Float = 0.006
-    private struct OutlineKey: Hashable { var selected: Bool; var scale: Int }
+    private struct OutlineKey: Hashable { var state: OutlineState; var scale: Int }
     private static var outlines: [OutlineKey: any RealityKit.Material] = [:]
 
     /// The screen-sized outline (`SGOutline.metal`), or a plain one on the shell as built.
@@ -1008,11 +1120,22 @@ enum SGGizmos {
         return e
     }
 
-    static func highlight(_ gizmo: Entity, selected: Bool) {
+    /// Tints a camera's or light's helper for its state, and puts its own colors back after.
+    static func highlight(_ gizmo: Entity, state: SGMaterials.OutlineState) {
         for case let m as ModelEntity in gizmo.children {
-            if selected { m.model?.materials = [UnlitMaterial(color: PlatformColor(Theme.tally))] }
+            if m.components[OwnLook.self] == nil, let own = m.model?.materials {
+                m.components.set(OwnLook(materials: own))
+            }
+            switch state {
+            case .selected: m.model?.materials = [UnlitMaterial(color: PlatformColor(Theme.tally))]
+            case .hovered: m.model?.materials = [UnlitMaterial(color: SGMaterials.hoverColor)]
+            case .plain: if let own = m.components[OwnLook.self] { m.model?.materials = own.materials }
+            }
         }
     }
+
+    /// A helper part's own materials, kept while it is tinted.
+    private struct OwnLook: Component { var materials: [any RealityKit.Material] }
 }
 
 extension PlatformColor {
@@ -1027,9 +1150,26 @@ extension PlatformColor {
 
     var rgbInt: Int {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        #if os(macOS)
+        (usingColorSpace(.sRGB) ?? self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        #else
         getRed(&r, green: &g, blue: &b, alpha: &a)
+        #endif
         return (Int(max(0, min(1, r)) * 255) << 16) | (Int(max(0, min(1, g)) * 255) << 8) | Int(max(0, min(1, b)) * 255)
     }
 
     var hexString: String { String(format: "#%06x", rgbInt) }
 }
+
+#if os(macOS)
+extension ARView {
+    /// The iPad's render-scale knob. On the Mac the view draws at its layer's scale.
+    var contentScaleFactor: CGFloat {
+        get { layer?.contentsScale ?? 2 }
+        set {
+            guard let layer, layer.contentsScale != newValue else { return }
+            layer.contentsScale = newValue
+        }
+    }
+}
+#endif

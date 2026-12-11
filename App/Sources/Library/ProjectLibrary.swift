@@ -193,7 +193,12 @@ final class ProjectLibrary {
 
     func delete(_ entry: Entry) {
         guard !entry.isExternal else { forget(entry); return }
+        #if os(macOS)
+        // Recoverable, as Finder would do it.
+        try? FileManager.default.trashItem(at: entry.folderURL, resultingItemURL: nil)
+        #else
         try? FileManager.default.removeItem(at: entry.folderURL)
+        #endif
         withAnimation(Theme.morph) { entries.removeAll { $0.id == entry.id } }
     }
 

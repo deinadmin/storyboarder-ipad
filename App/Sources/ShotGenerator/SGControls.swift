@@ -129,37 +129,44 @@ struct SGSlider: View {
 
     // MARK: value field
 
-    @ViewBuilder private var valueField: some View {
-        if editing {
-            HStack(spacing: 2) {
+    /// The value, or the field it is typed in: one plate, one height, so tapping it only
+    /// widens it a little to show it takes typing. No second background, no bezel.
+    private var valueField: some View {
+        HStack(spacing: 2) {
+            if editing {
                 TextField("", text: $text)
+                    .textFieldStyle(.plain)
                     .numericKeyboard()
                     .multilineTextAlignment(.trailing)
                     .focused($focused)
+                    .focusEffectDisabled()
                     .onSubmit(commit)
-                    .frame(width: 70)
-                Text(unit.suffix.trimmingCharacters(in: .whitespaces)).foregroundStyle(.secondary)
-            }
-            .font(Theme.mono(12))
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .onChange(of: focused) { _, f in if !f { commit() } }
-        } else {
-            Button {
-                text = unit.editText(value)
-                editing = true
-                focused = true
-            } label: {
+                    .frame(width: 64)
+                Text(unit.suffix.trimmingCharacters(in: .whitespaces))
+                    .foregroundStyle(.secondary)
+            } else {
                 Text(format?(value) ?? unit.format(value))
-                    .font(Theme.mono(12))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(title), \(format?(value) ?? unit.format(value)). Edit")
         }
+        .font(Theme.mono(12))
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .frame(height: 20)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(.rect)
+        .onTapGesture {
+            guard !editing else { return }
+            text = unit.editText(value)
+            editing = true
+            focused = true
+        }
+        .onChange(of: focused) { _, f in if !f, editing { commit() } }
+        .animation(.snappy(duration: 0.18), value: editing)
+        .accessibilityElement(children: editing ? .contain : .ignore)
+        .accessibilityLabel(editing ? "" : "\(title), \(format?(value) ?? unit.format(value)). Edit")
+        .accessibilityAddTraits(editing ? [] : .isButton)
     }
 
     private func commit() {

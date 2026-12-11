@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import StoryboardKit
 
 /// Play / pause, board steps, the scene clock and a scrub bar with one segment per board.
@@ -212,6 +216,32 @@ private struct PlayheadClock: View {
 /// Press-and-drag on the scrub bar, read straight from a UIView's touches rather than through
 /// any gesture recognizer: touch down, every move and the lift always arrive, even for the
 /// quickest tap, which the gesture system was dropping on this bar. Reports x in the bar.
+#if os(macOS)
+private struct ScrubTouches: NSViewRepresentable {
+    enum Phase { case began, changed, ended, cancelled }
+    var action: (Phase, CGFloat) -> Void
+
+    final class TouchView: NSView {
+        var action: (Phase, CGFloat) -> Void = { _, _ in }
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        private func x(_ e: NSEvent) -> CGFloat { convert(e.locationInWindow, from: nil).x }
+        override func mouseDown(with event: NSEvent) { action(.began, x(event)) }
+        override func mouseDragged(with event: NSEvent) { action(.changed, x(event)) }
+        override func mouseUp(with event: NSEvent) { action(.ended, x(event)) }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    }
+
+    func makeNSView(context: Context) -> TouchView {
+        let view = TouchView()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: TouchView, context: Context) { view.action = action }
+}
+#else
 private struct ScrubTouches: UIViewRepresentable {
     enum Phase { case began, changed, ended, cancelled }
     var action: (Phase, CGFloat) -> Void
@@ -252,3 +282,4 @@ private struct ScrubTouches: UIViewRepresentable {
 
     func updateUIView(_ view: TouchView, context: Context) { view.action = action }
 }
+#endif

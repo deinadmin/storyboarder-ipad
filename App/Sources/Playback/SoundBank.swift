@@ -111,11 +111,13 @@ final class SoundBank {
     }
 
     static func activatePlayback() {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback {
             try? session.setCategory(.playback, mode: .default)
         }
         try? session.setActive(true)
+        #endif
     }
 }
 

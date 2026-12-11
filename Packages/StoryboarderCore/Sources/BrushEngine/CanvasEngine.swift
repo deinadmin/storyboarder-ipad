@@ -466,3 +466,20 @@ extension CanvasEngine {
     }
 }
 #endif
+
+extension CanvasEngine {
+    /// Pressure for a mouse or trackpad, which has none: one fixed value, so every stroke is the
+    /// width the brush preview shows. Full pressure: the tool's size is the line's width.
+    public static let pointerPressure: Float = 1
+
+    /// The mark one stamp of `tool` at `size` leaves, in working canvas pixels (width across,
+    /// height down, before any tilt): the stroke builder's own size for that pressure, times the
+    /// share of the stamp its tip visibly covers. What the brush preview outlines.
+    public func brushFootprint(tool: Tool, size: Double, pressure: Float = CanvasEngine.pointerPressure) -> CGSize? {
+        guard let preset = gpu.presets[tool.rawValue] else { return nil }
+        let base = Float(size * preset.scale * Double(Self.workingScale))
+        let d = StrokeBuilder.stampSize(preset: preset, baseSize: base, pressure: pressure, tilt: 0)
+        let e = gpu.tipExtent(preset.brushImage)
+        return CGSize(width: CGFloat(d * e.x), height: CGFloat(d * e.y))
+    }
+}

@@ -150,9 +150,13 @@ nonisolated struct StrokeBuilder {
     }
 
     private func size(pressure: Float, altitude: Float) -> Float {
+        Self.stampSize(preset: preset, baseSize: baseSize, pressure: pressure, tilt: tilt(altitude))
+    }
+
+    /// A stamp's diameter in working pixels (shared with the brush preview, so it can't drift).
+    static func stampSize(preset: BrushPreset, baseSize: Float, pressure: Float, tilt t: Float) -> Float {
         let p = powf(max(0.02, pressure), Float(preset.pressureBleed))
         let pressureFactor = 1 - Float(preset.pressureSize) + Float(preset.pressureSize) * p
-        let t = tilt(altitude)
         let tiltFactor = 1 + Float(preset.tiltSize) * t * t * 0.6
         return max(0.8, baseSize * pressureFactor * tiltFactor)
     }

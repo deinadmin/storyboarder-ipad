@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import SwiftUI
 import StoryboardKit
 
@@ -169,6 +172,10 @@ nonisolated enum ProjectActions {
 
     /// Opens the Files app at the project's folder.
     @MainActor static func showInFiles(_ entry: ProjectLibrary.Entry) {
+        #if os(macOS)
+        NSWorkspace.shared.activateFileViewerSelecting([entry.script?.scriptURL ?? entry.folderURL])
+        return
+        #endif
         let path = entry.folderURL.absoluteString
         guard path.hasPrefix("file://"), let url = URL(string: "shareddocuments://" + path.dropFirst("file://".count)) else { return }
         PlatformSystem.open(url)

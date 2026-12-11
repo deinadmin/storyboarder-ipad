@@ -1,6 +1,7 @@
 import Foundation
+import CoreGraphics
+import Metal
 import RealityKit
-import UIKit
 import simd
 import ShotKit
 import StoryboardKit
@@ -311,7 +312,31 @@ final class CharacterRig {
         return (body, hull)
     }
 
-    private func makeSkinned(id: String, positions: [SIMD3<Float>], normals: [SIMD3<Float>], uvs: [SIMD2<Float>]) -> MeshResource? {
+    /// The body as it stands, skinned on the CPU into a plain mesh in model space: what hit
+    /// testing measures against, so a pick follows the pose rather than the rest pose.
+    func posedMesh(morphs: [String: Double], order: [String], matrices: [simd_float4x4]) -> MeshResource? {
+        guard matrices.count == inverseBind.count else { return nil }
+        let skin = zip(matrices, inverseBind).map { $0 * $1 }
+        var pos = positions
+        for (ti, t) in targets.enumerated() {
+            let w = Float(morphs[order[safe: ti] ?? ""] ?? 0)
+            guard w != 0, t.positions.count == pos.count else { continue }
+            for i in pos.indices { pos[i] += t.positions[i] * w }
+        }
+        for v in pos.indices {
+            let p = SIMD4(pos[v], 1)
+            var out = SIMD4<Float>.zero
+            for k in 0 ..< 4 {
+                let inf = influences[v * 4 + k]
+                guard inf.weight > 0, inf.jointIndex < skin.count else { continue }
+                out += (skin[inf.jointIndex] * p) * inf.weight
+            }
+            pos[v] = out.w > 0 ? out.xyz / out.w : pos[v]
+        }
+        return SGMesh.make(name: "pose-pick", positions: pos, normals: [], uvs: [], indices: indices)
+    }
+
+    private func makeSkinned(id: String,positions: [SIMD3<Float>], normals: [SIMD3<Float>], uvs: [SIMD2<Float>]) -> MeshResource? {
         guard let skeleton = MeshResource.Skeleton(
             id: "rig",
             jointNames: jointNames,

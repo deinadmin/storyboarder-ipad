@@ -11,6 +11,8 @@ struct SGObjectGizmo: View {
     @Environment(ShotGeneratorModel.self) private var model
     @Environment(\.sgShotFrame) private var shotFrame
     @State private var drag: Drag?
+    /// The ring or arrow under a pointer, drawn a little fainter to show it can be grabbed.
+    @State private var hover: Handle?
 
     static let ringRadius: CGFloat = 64
     /// Arrows start just outside the rings and run to here.
@@ -70,6 +72,9 @@ struct SGObjectGizmo: View {
                     }
                 }
                 .contentShape(hitShape(layout))
+                .onContinuousHover { phase in
+                    if case .active(let p) = phase, drag == nil { hover = pick(p, in: layout)?.0 } else { hover = nil }
+                }
                 .gesture(gesture(layout))
                 .accessibilityHidden(true)
         }
@@ -167,13 +172,17 @@ struct SGObjectGizmo: View {
                 Self.dim(o, in: &ctx)
             }
         } else {
-            SGBoneRings.stroke(layout.outlines, active: activeRing, in: &ctx)
+            var hoverRing: Ring?
+            if case .ring(let r) = hover { hoverRing = r }
+            SGBoneRings.stroke(layout.outlines, active: activeRing, hovered: hoverRing, in: &ctx)
         }
         for a in layout.arrows {
             let isActive = active == .arrow(a.axis)
             let dimmed = active != nil && !isActive
             let color = isActive ? Color.yellow : Self.axisColors[a.axis]
-            Self.drawArrow(a, color: color.opacity(dimmed ? 0.3 : 1), width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
+            let hovered = active == nil && hover == .arrow(a.axis)
+            Self.drawArrow(a, color: color.opacity(dimmed ? 0.3 : hovered ? SGBoneRings.hoverOpacity : 1),
+                           width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
         }
     }
 
@@ -236,6 +245,7 @@ struct SGObjectGizmo: View {
     private func gesture(_ layout: Layout) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onChanged { g in
+                hover = nil
                 if drag == nil {
                     guard let o = model.scene[layout.id], let (handle, grabbed) = pick(g.startLocation, in: layout) else { return }
                     switch handle {

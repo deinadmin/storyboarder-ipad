@@ -87,28 +87,27 @@ extension ProjectSession {
             if let data = store.data(of: ref.url) { images[ref.url] = data }
         }
         let clip = Clip(boards: [JSON.serialize(.object(board.raw))], images: images)
-        var item: [String: Any] = [:]
+        var item: [String: Data] = [:]
         if let data = try? JSONEncoder().encode(clip) { item[Self.boardsPasteboardType] = data }
         if let flat = engine?.flatten(uid: board.uid),
            let image = flat.makeImage(), let png = ImageDecoding.pngData(image) {
             item[UTType.png.identifier] = png
         }
-        UIPasteboard.general.items = [item]
+        Clipboard.set(item)
     }
 
     var canPaste: Bool {
-        UIPasteboard.general.contains(pasteboardTypes: [Self.boardsPasteboardType]) || UIPasteboard.general.hasImages
+        Clipboard.contains(Self.boardsPasteboardType) || Clipboard.hasImages
     }
 
     /// Pastes boards copied from Storyboarder after the current board; a plain image becomes a
     /// new board with that image on its reference layer.
     func paste() async {
-        let pb = UIPasteboard.general
-        if let data = pb.data(forPasteboardType: Self.boardsPasteboardType),
+        if let data = Clipboard.data(Self.boardsPasteboardType),
            let clip = try? JSONDecoder().decode(Clip.self, from: data) {
             await paste(clip)
-        } else if let images = pb.images, !images.isEmpty {
-            await importImages(images.compactMap(\.cgImage))
+        } else if case let images = Clipboard.images, !images.isEmpty {
+            await importImages(images)
         }
     }
 

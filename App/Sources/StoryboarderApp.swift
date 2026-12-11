@@ -4,17 +4,52 @@ import SwiftUI
 struct StoryboarderApp: App {
     @State private var library = ProjectLibrary()
     @State private var actions = AppActions()
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(StoryboarderAppDelegate.self) private var appDelegate
+    #endif
 
     var body: some Scene {
+        #if os(macOS)
+        // The project browser: one window, like Final Cut's or Logic's, from which each project
+        // opens in its own window.
+        Window("Storyboarder", id: MacWindows.library) {
+            MacLibraryWindow()
+                .environment(library)
+                .environment(actions)
+        }
+        .defaultSize(width: 1180, height: 780)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowResizability(.contentMinSize)
+        .commands { StoryboarderCommands(actions: actions) }
+
+        // One window per project, restored at relaunch by its folder.
+        WindowGroup("Project", id: MacWindows.project, for: URL.self) { $url in
+            MacProjectWindow(url: url)
+                .environment(library)
+                .environment(actions)
+        }
+        .defaultSize(width: 1440, height: 900)
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowResizability(.contentMinSize)
+        // Files opened from Finder go to the browser, which imports them and opens their window.
+        .handlesExternalEvents(matching: [])
+
+        Settings {
+            SettingsView()
+                .environment(library)
+        }
+        #else
         WindowGroup {
             RootView()
                 .environment(library)
                 .environment(actions)
         }
         .commands { StoryboarderCommands(actions: actions) }
+        #endif
     }
 }
 
+#if os(iOS)
 struct RootView: View {
     @Environment(ProjectLibrary.self) private var library
     @Environment(AppActions.self) private var actions
@@ -51,3 +86,4 @@ struct RootView: View {
         }
     }
 }
+#endif

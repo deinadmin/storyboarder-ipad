@@ -71,7 +71,7 @@ struct StageView: View {
                 if active {
                     ToolRail()
                         .padding(.leading, 18)
-                        .padding(.top, 92)
+                        .padding(.top, Chrome.top(92))
                         .padding(.bottom, 128)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .transition(SlideOff(edge: .leading))
@@ -84,7 +84,7 @@ struct StageView: View {
 
                 if active, showScript {
                     ScriptPanel()
-                        .padding(.top, 84)
+                        .padding(.top, Chrome.top(84))
                         .padding(.bottom, 128)
                         .padding(.trailing, 18)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -93,7 +93,7 @@ struct StageView: View {
 
                 if active, session.showInspector {
                     InspectorPanel()
-                        .padding(.top, 84)
+                        .padding(.top, Chrome.top(84))
                         .padding(.bottom, 128)
                         .padding(.trailing, 18)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)

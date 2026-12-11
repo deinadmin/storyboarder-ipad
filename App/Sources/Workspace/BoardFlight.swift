@@ -8,7 +8,7 @@ enum BoardLayout {
     static let coordinateSpace = "workspace"
 
     static func stageInsets(inspector: Bool, script: Bool) -> EdgeInsets {
-        var i = EdgeInsets(top: 96, leading: 124, bottom: 136, trailing: 112)
+        var i = EdgeInsets(top: Chrome.top(96), leading: 124, bottom: 136, trailing: 112)
         if inspector { i.trailing = 366 }
         if script { i.trailing = 386 }
         return i

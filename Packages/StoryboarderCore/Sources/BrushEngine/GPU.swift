@@ -35,6 +35,7 @@ final class GPU {
 
     private var tipTextures: [String: any MTLTexture] = [:]
     private var grainTextures: [String: any MTLTexture] = [:]
+    private var tipExtents: [String: SIMD2<Float>] = [:]
     let presets: [String: BrushPreset]
 
     private init() throws {
@@ -110,6 +111,40 @@ final class GPU {
         blit.endEncoding()
         cb.commit()
         return texture
+    }
+
+    /// How much of a stamp a tip visibly covers, across and down (0…1 of the stamp's size):
+    /// the span through its middle where it is at least a quarter strength. The tips fade out
+    /// before their square's edge, so the mark is narrower than the stamp.
+    func tipExtent(_ name: String) -> SIMD2<Float> {
+        if let e = tipExtents[name] { return e }
+        var extent = SIMD2<Float>(1, 1)
+        if let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Brushes"),
+           let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            let w = image.width, h = image.height
+            var bytes = [UInt8](repeating: 0, count: w * h)
+            let drawn = bytes.withUnsafeMutableBytes { buf -> Bool in
+                guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+                ctx.setFillColor(gray: 0, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            if drawn, let peak = bytes.max(), peak > 0 {
+                let cut = UInt8(Float(peak) * 0.25)
+                func span(_ values: [UInt8]) -> Float {
+                    guard let a = values.firstIndex(where: { $0 >= cut }), let b = values.lastIndex(where: { $0 >= cut }) else { return 1 }
+                    return Float(b - a + 1) / Float(values.count)
+                }
+                let row = Array(bytes[(h / 2) * w ..< (h / 2 + 1) * w])
+                let column = (0 ..< h).map { bytes[$0 * w + w / 2] }
+                extent = SIMD2(span(row), span(column))
+            }
+        }
+        tipExtents[name] = extent
+        return extent
     }
 
     func tip(_ name: String) -> (any MTLTexture)? {

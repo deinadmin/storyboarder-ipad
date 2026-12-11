@@ -166,7 +166,15 @@ public final class CanvasView: NSView {
     }
 
     public override func mouseMoved(with event: NSEvent) {
-        onHover?(convert(event.locationInWindow, from: nil), 0)
+        onHover?(isUncovered(event) ? convert(event.locationInWindow, from: nil) : nil, 0)
+    }
+
+    /// Whether the pointer is over the canvas itself rather than a panel, the tool rail or the
+    /// title bar floating above it (the tracking area reports moves under those too).
+    private func isUncovered(_ event: NSEvent) -> Bool {
+        guard let frame = window?.contentView?.superview else { return true }
+        let hit = frame.hitTest(frame.convert(event.locationInWindow, from: nil))
+        return hit === self || hit?.isDescendant(of: self) == true
     }
 
     public override func mouseExited(with event: NSEvent) {
@@ -410,7 +418,6 @@ public final class CanvasView: NSView {
         // Every tablet sample matters for a smooth line: don't let AppKit merge drags.
         NSEvent.isMouseCoalescingEnabled = false
         drawing = true
-        lastSamplePoint = nil
         engine.beginStroke(sample(event))
         onStrokeActive?(true)
         onHover?(nil, 0)
@@ -455,7 +462,7 @@ public final class CanvasView: NSView {
         engine.continueStroke([sample(event, lifting: true)], predicted: [])
         engine.endStroke()
         onStrokeActive?(false)
-        onHover?(convert(event.locationInWindow, from: nil), 0)
+        onHover?(isUncovered(event) ? convert(event.locationInWindow, from: nil) : nil, 0)
         renderNow()
     }
 
@@ -471,8 +478,6 @@ public final class CanvasView: NSView {
         onStrokeActive?(false)
     }
 
-    private var lastSyntheticPressure: Float = 0.5
-    private var lastSamplePoint: (CGPoint, TimeInterval)?
 
     private func sample(_ event: NSEvent, lifting: Bool = false) -> InputSample {
         let viewPoint = convert(event.locationInWindow, from: nil)
@@ -487,17 +492,10 @@ public final class CanvasView: NSView {
             altitude = Float((1 - lean) * .pi / 2)
             if lean > 0.01 { azimuth = Float(atan2(-tilt.y, tilt.x) - viewRotation) }
         } else {
-            // A mouse or trackpad click has no pressure: derive it from speed (slow = heavier).
-            if let (lp, lt) = lastSamplePoint, event.timestamp > lt {
-                let speed = hypot(viewPoint.x - lp.x, viewPoint.y - lp.y) / (event.timestamp - lt)
-                let target = Float(max(0.25, min(0.95, 1.0 - speed / 2600)))
-                lastSyntheticPressure += (target - lastSyntheticPressure) * 0.25
-            } else {
-                lastSyntheticPressure = 0.6
-            }
-            pressure = lastSyntheticPressure
+            // A mouse or trackpad has no pressure: a fixed one, so the line is exactly as wide
+            // as the brush preview.
+            pressure = CanvasEngine.pointerPressure
         }
-        lastSamplePoint = (viewPoint, event.timestamp)
         return InputSample(location: SIMD2(Float(p.x), Float(p.y)), pressure: min(1, max(0, pressure)),
                            altitude: altitude, azimuth: azimuth, time: event.timestamp)
     }

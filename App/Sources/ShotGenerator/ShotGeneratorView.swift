@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 import PhotosUI
 import simd
 import ShotKit
@@ -13,14 +16,14 @@ extension BoardLayout {
     /// The map under the inspector: as wide as it, a little less tall.
     static let sgMapHeight: CGFloat = 270
     /// The inspector's margins: below the top bar, off the right edge.
-    static let sgInspectorInsets = EdgeInsets(top: 76, leading: 0, bottom: 16, trailing: 16)
+    static let sgInspectorInsets = EdgeInsets(top: Chrome.top(76), leading: 0, bottom: 16, trailing: 16)
 
     /// Room around the viewport for the add rail (left), the inspector (right), the top bar and
     /// the camera strip. `sidebar` runs from 0 (closed: as much room on the right as on the
     /// left) to 1 (open), so the layout can be sampled mid-transition.
     static func sgStageInsets(sidebar: Double) -> EdgeInsets {
         let closed: CGFloat = 112, open = sgInspectorWidth + sgInspectorInsets.trailing + 28
-        return EdgeInsets(top: 88, leading: 112, bottom: 92, trailing: closed + (open - closed) * sidebar)
+        return EdgeInsets(top: Chrome.top(88), leading: 112, bottom: 92, trailing: closed + (open - closed) * sidebar)
     }
 
     /// The 3D viewport: the board's frame, as large as the room around the chrome allows.
@@ -217,7 +220,8 @@ struct ShotGeneratorChrome: View {
                 let panel = RoundedRectangle(cornerRadius: 26, style: .continuous)
                 VStack(spacing: 12) {
                     SGInspector(tab: $tab)
-                        .frame(maxHeight: .infinity)
+                        // Exactly the column's width, whatever a tab's rows would like.
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .containerShape(panel)
                         .clipShape(panel)
                         .glassEffect(.regular, in: panel)
@@ -252,7 +256,7 @@ struct ShotGeneratorChrome: View {
                 SGToast()
                     .environment(model)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 70)
+                    .padding(.top, Chrome.top(70))
             }
         }
         .onGeometryChange(for: Bool.self, of: { $0.size.height > $0.size.width }) { new in
@@ -311,6 +315,23 @@ struct SGBoardPicker: View {
                 }
             }
         } label: {
+            #if os(macOS)
+            // The window title's second line.
+            HStack(spacing: 4) {
+                if let b = session.currentBoard {
+                    Text("Board \(b.number) of \(session.boards.count) · Shot \(b.shot)")
+                        .contentTransition(.numericText())
+                    if unsaved.contains(b.uid) {
+                        Circle().fill(Theme.tally).frame(width: 6, height: 6)
+                            .accessibilityLabel("Unsaved changes")
+                    }
+                }
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .contentShape(.rect)
+            #else
             HStack(spacing: 5) {
                 if let b = session.currentBoard {
                     Text("BOARD \(b.number)/\(session.boards.count) · SHOT \(b.shot)")
@@ -324,9 +345,14 @@ struct SGBoardPicker: View {
                 }
             }
             .contentShape(.rect)
+            #endif
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
+        #if os(macOS)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        #endif
         .accessibilityLabel("Choose Board")
         .help("Choose Board")
     }
@@ -361,25 +387,37 @@ struct SGMoreMenu: View {
                     .disabled(!model.dirty)
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .foregroundStyle(ink)
-                .contentShape(.rect)
+            ToolbarGlyph(title: "Shot Options", symbol: "ellipsis", ink: ink)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .toolbarMenuChrome()
         .disabled(model == nil)
         .accessibilityLabel("Shot Options")
         .help("Shot Options")
     }
 }
 
+/// The camera keys held down, and the loop that glides the camera while any is.
+final class SGHeldKeys {
+    var keys: [Character: Bool] = [:]        // key → Shift held when it went down
+    var task: Task<Void, Never>?
+}
+
 extension ShotGeneratorModel {
     /// Hardware keyboard: WASD/QE moves the camera (as on the desktop), IJKL looks, ⌫ deletes,
-    /// Esc deselects.
+    /// Esc deselects. A press nudges once; held, the camera keeps gliding until it is let go
+    /// (Shift: faster). Several keys combine, so W and D together move diagonally.
     func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        let step = press.modifiers.contains(.shift) ? 0.5 : 0.1
+        let key = press.characters.lowercased().first
+        let isCameraKey = key.map { "wasdeqjlik".contains($0) } ?? false
+
+        if press.phase == .up {
+            guard let key, isCameraKey else { return .ignored }
+            heldKeys.keys[key] = nil
+            if heldKeys.keys.isEmpty { stopKeyMotion() }
+            return .handled
+        }
+        if press.phase == .repeat { return isCameraKey ? .handled : .ignored }
+
         switch press.key {
         case .delete, .deleteForward:
             guard press.modifiers.isEmpty, !selection.isEmpty else { return .ignored }
@@ -390,21 +428,62 @@ extension ShotGeneratorModel {
             return .ignored
         default: break
         }
-        guard press.modifiers.subtracting(.shift).isEmpty else { return .ignored }
-        switch press.characters.lowercased() {
-        case "w": moveCamera(right: 0, up: 0, forward: step, coalesce: "key")
-        case "s": moveCamera(right: 0, up: 0, forward: -step, coalesce: "key")
-        case "a": moveCamera(right: -step, up: 0, forward: 0, coalesce: "key")
-        case "d": moveCamera(right: step, up: 0, forward: 0, coalesce: "key")
-        case "e": moveCamera(right: 0, up: step, forward: 0, coalesce: "key")
-        case "q": moveCamera(right: 0, up: -step, forward: 0, coalesce: "key")
-        case "j": look(dYaw: 0.03, dTilt: 0)
-        case "l": look(dYaw: -0.03, dTilt: 0)
-        case "i": look(dYaw: 0, dTilt: 0.03)
-        case "k": look(dYaw: 0, dTilt: -0.03)
-        default: return .ignored
-        }
+        guard press.modifiers.subtracting(.shift).isEmpty, let key, isCameraKey else { return .ignored }
+        let fast = press.modifiers.contains(.shift)
+        // The first nudge at once, so a tap still moves exactly one step.
+        let step = fast ? 0.5 : 0.1
+        let turn = 0.03
+        apply(key, move: step, turn: turn)
+        heldKeys.keys[key] = fast
+        startKeyMotion()
         return .handled
+    }
+
+    /// Stops gliding (keys released, or the window or mode left while they were down).
+    func stopKeyMotion() {
+        heldKeys.keys = [:]
+        heldKeys.task?.cancel()
+        heldKeys.task = nil
+    }
+
+    private func apply(_ key: Character, move: Double, turn: Double) {
+        switch key {
+        case "w": moveCamera(right: 0, up: 0, forward: move, coalesce: "key")
+        case "s": moveCamera(right: 0, up: 0, forward: -move, coalesce: "key")
+        case "a": moveCamera(right: -move, up: 0, forward: 0, coalesce: "key")
+        case "d": moveCamera(right: move, up: 0, forward: 0, coalesce: "key")
+        case "e": moveCamera(right: 0, up: move, forward: 0, coalesce: "key")
+        case "q": moveCamera(right: 0, up: -move, forward: 0, coalesce: "key")
+        case "j": look(dYaw: turn, dTilt: 0)
+        case "l": look(dYaw: -turn, dTilt: 0)
+        case "i": look(dYaw: 0, dTilt: turn)
+        case "k": look(dYaw: 0, dTilt: -turn)
+        default: break
+        }
+    }
+
+    private func startKeyMotion() {
+        guard heldKeys.task == nil else { return }
+        heldKeys.task = Task { @MainActor [weak self] in
+            // A short pause first, so a tap stays a single step; then a steady glide,
+            // frame-rate independent: 1.5 m/s (5 with Shift), 70°/s turning.
+            try? await Task.sleep(for: .milliseconds(220))
+            let clock = ContinuousClock()
+            var last = clock.now
+            while !Task.isCancelled, let self, !self.heldKeys.keys.isEmpty {
+                #if os(macOS)
+                // A key let go while the window was in the background never reports its release.
+                if NSApp.keyWindow == nil { self.stopKeyMotion(); return }
+                #endif
+                let now = clock.now
+                let dt = min(Double((now - last) / .seconds(1)), 0.05)
+                last = now
+                for (key, fast) in self.heldKeys.keys {
+                    self.apply(key, move: (fast ? 5 : 1.5) * dt, turn: 1.2 * dt)
+                }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+        }
     }
 }
 
@@ -440,6 +519,7 @@ private struct SGAddRail: View {
                 }
                 .frame(width: 58, height: 52)
                 .contentShape(Rectangle())
+                .modifier(SGRailHover())
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -458,9 +538,10 @@ private struct SGAddRail: View {
             Divider().frame(width: 28).padding(.vertical, 4)
             railButton("Camera", "video.badge.plus") { model.addCamera() }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 6)
-        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        // One inset all round, so the hover plate can sit concentric in every corner.
+        .padding(SGRailHover.inset)
+        .containerShape(RoundedRectangle(cornerRadius: SGRailHover.railRadius, style: .continuous))
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: SGRailHover.railRadius, style: .continuous))
     }
 
     private func railButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
@@ -476,6 +557,26 @@ private struct SGAddRail: View {
         }
         .frame(width: 58, height: 52)
         .contentShape(Rectangle())
+        .modifier(SGRailHover())
+    }
+}
+
+/// A soft grey plate behind the rail item under the pointer, rounded to sit concentric in the
+/// rail's corners (the rail's radius less its inset), like the hover in the Draw tool rail.
+private struct SGRailHover: ViewModifier {
+    static let railRadius: CGFloat = 24
+    static let inset: CGFloat = 6
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: Self.railRadius - Self.inset, style: .continuous)
+                    .fill((scheme == .dark ? Color.white : Color.black).opacity(hovering ? 0.08 : 0))
+            }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .onHover { hovering = $0 }
     }
 }
 

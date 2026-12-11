@@ -186,7 +186,7 @@ struct ScriptSetupView: View {
 struct WorkspaceView: View {
     /// The screen's traits aren't touched by a window's color-scheme override.
     private static var deviceScheme: ColorScheme {
-        UIScreen.main.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+        PlatformSystem.systemScheme
     }
 
     @Environment(ProjectSession.self) private var session
@@ -201,6 +201,17 @@ struct WorkspaceView: View {
     @State private var systemScheme = Self.deviceScheme
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.appearsActive) private var appearsActive
+    @State private var showLayers = false
+
+    /// Where you are, under the window title: "Scene 2 · Board 3 of 24 · Shot 2 · 0:12".
+    private var windowSubtitle: String {
+        guard let b = session.currentBoard else { return shown.macTitle }
+        let scene = script.map { "Scene \($0.sceneIndex + 1) · " } ?? ""
+        return "\(scene)Board \(b.number) of \(session.boards.count) · Shot \(b.shot) · \(Timing.format(ms: b.time))"
+    }
+    #endif
 
     // Mode changes fly the one board picture between its places (see BoardFlight.swift).
     /// The mode whose chrome is in. `session.mode` is the request; this follows it, animated.
@@ -276,12 +287,29 @@ struct WorkspaceView: View {
         .overlay {
             ShotGeneratorChrome(visible: shown == .shotGenerator)
         }
+        #if os(macOS)
+        .toolbar {
+            WorkspaceToolbar(session: session, script: script, mode: shown, showLayers: $showLayers,
+                             title: script?.script.title ?? session.name, subtitle: windowSubtitle)
+        }
+        // The title is drawn by the toolbar itself (so its subtitle can be the Shot Generator's
+        // board menu); the window keeps its name for the Window menu and Mission Control.
+        .toolbar(removing: .title)
+        .navigationTitle(script?.script.title ?? session.name)
+        .navigationSubtitle(windowSubtitle)
+        .confirmsCloseWithUnsavedShots { [session] in session.shotGenerator?.unsaved.isEmpty == false }
+        .onChange(of: appearsActive) { _, active in
+            // The key window drives the menu bar.
+            if active { actions.attach(session, script: script) }
+        }
+        #else
         .overlay(alignment: .top) {
             if shown != .screening {
                 WorkspaceTopBar(dim: dim, mode: shown)
                     .transition(SlideOff(edge: .top))
             }
         }
+        #endif
         .overlay(alignment: .bottom) {
             if shown == .draw {
                 FilmStrip()
@@ -309,7 +337,7 @@ struct WorkspaceView: View {
             actions.attach(session, script: script)
         }
         .modifier(ImportPresenter(session: session))
-        .fullScreenCover(isPresented: Binding(get: { session.pdfExportRequested }, set: { session.pdfExportRequested = $0 }),
+        .cover(isPresented: Binding(get: { session.pdfExportRequested }, set: { session.pdfExportRequested = $0 }),
                          onDismiss: { focused = true }) {
             PDFExportView(load: {
                 await session.saveForMove()
@@ -345,11 +373,14 @@ struct WorkspaceView: View {
             return .handled
         }
         // The Shot Generator's camera keys (WASD, QE, IJKL), delete and deselect.
-        .onKeyPress(phases: .down) { press in
-            guard shown == .shotGenerator, session.mode == .shotGenerator, !session.editingText,
-                  let shot = session.shotGenerator else { return .ignored }
+        .onKeyPress(phases: [.down, .repeat, .up]) { press in
+            guard let shot = session.shotGenerator else { return .ignored }
+            // A release always gets through, so a held key can't keep the camera gliding.
+            if press.phase == .up { return shot.handleKey(press) }
+            guard shown == .shotGenerator, session.mode == .shotGenerator, !session.editingText else { return .ignored }
             return shot.handleKey(press)
         }
+        .onChange(of: session.mode) { _, _ in session.shotGenerator?.stopKeyMotion() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 session.screening.stop()

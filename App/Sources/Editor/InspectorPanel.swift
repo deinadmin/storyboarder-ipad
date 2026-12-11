@@ -17,11 +17,11 @@ struct InspectorPanel: View {
                     header(board)
                     DurationScrubber()
                     field("Dialogue", text: session.binding(\.dialogue), field: .dialogue,
-                          font: .system(size: 16, weight: .regular, design: .monospaced), prompt: "CHARACTER\nWhat they say…")
+                          font: .system(size: Chrome.isMac ? 12.5 : 16, weight: .regular, design: .monospaced), prompt: "CHARACTER\nWhat they say…")
                     field("Action", text: session.binding(\.action), field: .action,
-                          font: .system(size: 15, design: .serif), prompt: "What happens in the frame")
+                          font: .system(size: Chrome.isMac ? 13.5 : 15, design: .serif), prompt: "What happens in the frame")
                     field("Notes", text: session.binding(\.notes), field: .notes,
-                          font: .system(size: 14), prompt: "Camera, lens, sound, reminders…")
+                          font: .system(size: Chrome.isMac ? 12.5 : 14), prompt: "Camera, lens, sound, reminders…")
                     BoardAudioSection()
                     footer(board)
                 }
@@ -78,15 +78,74 @@ struct InspectorPanel: View {
                 .font(Theme.mono(10, weight: .semibold))
                 .tracking(2)
                 .opacity(0.5)
-            TextField(title, text: text, prompt: Text(prompt).foregroundStyle(.secondary.opacity(0.6)), axis: .vertical)
-                .font(font)
-                .lineLimit(2...8)
+            editor(title, text: text, field: field, font: font, prompt: prompt)
                 .focused($focus, equals: field)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(focus == field ? 0.08 : 0.04)))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(focus == field ? Theme.tally.opacity(0.6) : .clear, lineWidth: 1.5))
+                .focusEffectDisabled()
+                // The Mac's text view keeps 5 pt of its own on each side.
+                .padding(.horizontal, Chrome.isMac ? 5 : 12)
+                .padding(.vertical, Chrome.isMac ? 8 : 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Chrome.isMac ? 10 : 14, style: .continuous)
+                    .fill(.primary.opacity(focus == field ? 0.07 : 0.04)))
+                // The outline sits on the plate's own edge.
+                .overlay(RoundedRectangle(cornerRadius: Chrome.isMac ? 10 : 14, style: .continuous)
+                    .strokeBorder(focus == field ? Theme.tally.opacity(0.6) : .clear, lineWidth: Chrome.isMac ? 1 : 1.5))
+                .contentShape(.rect)
+                .onTapGesture { focus = field }
                 .animation(Theme.snap, value: focus)
         }
+    }
+
+    /// The text itself. On the Mac a text field ends editing on Return, so the boxes are text
+    /// views there, growing with their text (two to eight lines, then scrolling): Return starts
+    /// a new line. The iPad's vertical text field already does.
+    @ViewBuilder
+    private func editor(_ title: String, text: Binding<String>, field: Field, font: Font, prompt: String) -> some View {
+        let value = text.wrappedValue
+        #if os(macOS)
+        // Hidden text sizes the box (a text view would take all the height offered): the text
+        // or placeholder, never under two lines, up to eight. The editor lies over it.
+        ZStack(alignment: .topLeading) {
+            Text(value.isEmpty ? prompt : value + (value.hasSuffix("\n") ? " " : ""))
+                .lineLimit(8)
+            Text(" \n ")
+        }
+        .font(font)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 5)
+        .hidden()
+        .accessibilityHidden(true)
+        .overlay(alignment: .topLeading) {
+            if value.isEmpty {
+                placeholder(prompt, font: font).padding(.horizontal, 5)
+            }
+        }
+        .overlay {
+            TextEditor(text: text)
+                .textEditorStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollIndicators(.never)
+                .font(font)
+                .accessibilityLabel(title)
+        }
+        #else
+        // The placeholder is drawn here rather than as the field's prompt, to keep it faint.
+        TextField(title, text: text, prompt: Text(""), axis: .vertical)
+            .overlay(alignment: .topLeading) {
+                if value.isEmpty { placeholder(prompt, font: font) }
+            }
+            .textFieldStyle(.plain)
+            .font(font)
+            .lineLimit(2...8)
+        #endif
+    }
+
+    private func placeholder(_ prompt: String, font: Font) -> some View {
+        Text(prompt)
+            .font(font)
+            .foregroundStyle(.primary.opacity(0.28))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func footer(_ board: Board) -> some View {

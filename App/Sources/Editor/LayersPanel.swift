@@ -144,15 +144,11 @@ struct GuidesMenu: View {
                 Label("Onion Skin", systemImage: "circle.lefthalf.striped.horizontal")
             }
         } label: {
-            Image(systemName: "viewfinder")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .foregroundStyle(session.guides.isEmpty && !session.showCaptions && !session.onionSkin ? ink : Theme.tally)
-                .contentShape(.rect)
+            ToolbarGlyph(title: "Overlays", symbol: "viewfinder", ink: ink,
+                         active: !(session.guides.isEmpty && !session.showCaptions && !session.onionSkin))
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuActionDismissBehavior(.disabled)
+        .toolbarMenuChrome()
+        .menuStaysOpen()
         .accessibilityLabel("Overlays")
         .help("Overlays")
     }

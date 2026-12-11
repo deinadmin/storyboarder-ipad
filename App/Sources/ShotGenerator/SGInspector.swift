@@ -30,20 +30,76 @@ struct SGInspector: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        #if os(macOS)
+        // A glass lens bar across the panel, like the mode switch in the title bar: click a tab,
+        // or drag along the bar and the lens follows.
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .safeAreaInset(edge: .top, spacing: 12) {
+            SGTabLens(tab: $tab)
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+        }
+        #else
         .scrollEdgeEffectHidden(true, for: .top)
         .safeAreaInset(edge: .top, spacing: 12) {
             Picker("Panel", selection: $tab) {
                 ForEach(SGInspectorTab.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .padding(4)
             // Concentric with the panel's corners (set as the container shape by the host).
             .glassEffect(.regular.interactive(), in: ConcentricRectangle(corners: .concentric(minimum: 14), isUniform: true))
             .padding(.horizontal, 10)
             .padding(.top, 10)
         }
+        #endif
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// Inspector / Scene / World as a glass bar with a sliding lens, the full width of the panel.
+private struct SGTabLens: View {
+    @Binding var tab: SGInspectorTab
+    @State private var width: CGFloat = 0
+
+    private static let tabs = SGInspectorTab.allCases
+    private static let height: CGFloat = 34
+    private static let pad: CGFloat = 4
+
+    var body: some View {
+        let slot = max(0, (width - 2 * Self.pad) / CGFloat(Self.tabs.count))
+        let slots = Self.tabs.indices.map { i in
+            CGRect(x: Self.pad + CGFloat(i) * slot, y: Self.pad, width: slot, height: Self.height - 2 * Self.pad)
+        }
+        LensBar(axis: .horizontal, shape: .capsule, slots: slots,
+                selected: Self.tabs.firstIndex(of: tab) ?? 0,
+                content: { _ in
+                    HStack(spacing: 0) {
+                        ForEach(Self.tabs) { t in
+                            Text(t.rawValue)
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: slot, height: Self.height - 2 * Self.pad)
+                                .accessibilityElement()
+                                .accessibilityLabel(t.rawValue)
+                                .accessibilityAddTraits(t == tab ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { tab = t }
+                        }
+                    }
+                    .padding(Self.pad)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                },
+                onEnd: { i, _ in
+                    if Self.tabs.indices.contains(i), Self.tabs[i] != tab { tab = Self.tabs[i] }
+                })
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+#endif
 
 // MARK: - Controls
 
@@ -90,10 +146,15 @@ private struct SGColorRow: View {
     var set: (String) -> Void
 
     var body: some View {
-        ColorPicker(title, selection: Binding(
-            get: { Color(uiColor: PlatformColor(hex: hex)) },
-            set: { set(PlatformColor($0).hexString) }
-        ), supportsOpacity: false)
+        HStack {
+            Text(title)
+            Spacer(minLength: 8)
+            ColorPicker(title, selection: Binding(
+                get: { Color(uiColor: PlatformColor(hex: hex)) },
+                set: { set(PlatformColor($0).hexString) }
+            ), supportsOpacity: false)
+            .labelsHidden()
+        }
         .font(.system(size: 13))
     }
 }
@@ -114,8 +175,13 @@ private struct SGHeader: View {
             ))
             .font(.system(size: 17, weight: .semibold))
             .textFieldStyle(.plain)
+            .focusEffectDisabled()
             .disabled(object.locked)
-            Spacer()
+            // The name sits on a plate as tall as the icon's, so the two read as one row and
+            // the name shows it can be typed over.
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             SGVisibilityToggle(object: object)
             SGLockToggle(object: object)
         }
@@ -139,15 +205,14 @@ struct SGLockToggle: View {
     var object: SGObject
 
     var body: some View {
-        Button { model.toggleLocked(object.id) } label: {
+        SGIconToggle(action: { model.toggleLocked(object.id) }) {
             Image(systemName: object.locked ? "lock.fill" : "lock.open.fill")
-                .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer), options: .speed(2)))
                 // The open lock is wider (its shackle swings out to the right): pin the body
                 // to a fixed leading edge so only the shackle moves.
                 .frame(width: 22, alignment: .leading)
-                .animation(.snappy(duration: 0.25), value: object.locked)
+                .animation(.snappy(duration: 0.14), value: object.locked)
         }
-        .buttonStyle(.borderless)
         .accessibilityLabel(object.locked ? "Unlock" : "Lock")
     }
 }
@@ -158,14 +223,60 @@ struct SGVisibilityToggle: View {
     var object: SGObject
 
     var body: some View {
-        Button { model.toggleVisible(object.id) } label: {
+        SGIconToggle(action: { model.toggleVisible(object.id) }) {
             Image(systemName: object.visible ? "eye" : "eye.slash")
-                .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer), options: .speed(2)))
                 .frame(width: 24)
-                .animation(.snappy(duration: 0.25), value: object.visible)
+                .animation(.snappy(duration: 0.14), value: object.visible)
         }
-        .buttonStyle(.borderless)
         .accessibilityLabel(object.visible ? "Hide" : "Show")
+    }
+}
+
+/// A borderless icon button. On the Mac a `Button`'s label is handed to AppKit as a still
+/// image, which can only cross-fade or scale a symbol; drawn here instead, it keeps Magic
+/// Replace (the shackle swinging open, the slash drawing across).
+struct SGIconToggle<Label: View>: View {
+    var action: () -> Void
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        #if os(macOS)
+        label
+            .font(.system(size: 15))
+            .foregroundStyle(.secondary)
+            .frame(height: 24)
+            .contentShape(.rect)
+            .onTapGesture(perform: action)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+        #else
+        Button(action: action) { label }
+            .buttonStyle(.borderless)
+        #endif
+    }
+}
+
+/// A setting that is on or off: its name on the left, a switch on the right, in line with the
+/// color wells and value fields.
+struct SGToggleRow: View {
+    var title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 8)
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Theme.tally)
+                #if os(macOS)
+                .controlSize(.small)
+                #endif
+        }
+        .font(.system(size: 13))
     }
 }
 
@@ -307,7 +418,7 @@ private struct SGObjectInspector: View {
             }
         }
         SGSection(title: "Size") {
-            Toggle("Keep Proportions", isOn: $uniform).font(.system(size: 13)).tint(Theme.tally)
+            SGToggleRow(title: "Keep Proportions", isOn: $uniform)
             if uniform {
                 SGSlider(title: "Scale", value: object.height, range: 0.05 ... 10, unit: .metres) { v in
                     let k = v / max(object.height, 0.001)
@@ -438,8 +549,7 @@ private struct SGImageInspector: View {
             }
             SGSlider(title: "Size", value: image.height, range: 0.1 ... 10, unit: .metres) { v in model.update(image.id, coalesce: "h") { $0.height = v } }
             SGSlider(title: "Opacity", value: image.opacity, range: 0 ... 1, unit: .percent) { v in model.update(image.id, coalesce: "o") { $0.opacity = v } }
-            Toggle("Visible to Camera", isOn: Binding(get: { image.visibleToCam }, set: { v in model.update(image.id) { $0.visibleToCam = v } }))
-                .font(.system(size: 13)).tint(Theme.tally)
+            SGToggleRow(title: "Visible to Camera", isOn: Binding(get: { image.visibleToCam }, set: { v in model.update(image.id) { $0.visibleToCam = v } }))
         }
         SGRotationControls(object: image)
         SGPositionControls(object: image)
@@ -471,6 +581,8 @@ private struct SGAttachableInspector: View {
 
 private struct SGOutliner: View {
     @Environment(ShotGeneratorModel.self) private var model
+    /// The row under the pointer (trackpad or mouse).
+    @State private var hoveredRow: String?
 
     var body: some View {
         let top = model.scene.all.filter { $0.group == nil && $0.type != .attachable }
@@ -508,6 +620,15 @@ private struct SGOutliner: View {
         .padding(.trailing, 14)
         .frame(height: 38)
         .background(selected ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // The row under the pointer: a lighter plate than the selection's, fading in and out.
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(hoveredRow == o.id && !selected ? 0.06 : 0))
+                .animation(.easeOut(duration: 0.12), value: hoveredRow)
+        }
+        .onHover { inside in
+            if inside { hoveredRow = o.id } else if hoveredRow == o.id { hoveredRow = nil }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             if model.selection.contains(o.id), model.selection.count == 1 { model.selection = [] } else { model.selection = [o.id] }
@@ -534,26 +655,37 @@ private struct SGWorldInspector: View {
 
     var body: some View {
         let w = model.scene.world
-        SGSection(title: "Shading") {
-            Picker("Shading", selection: Binding(get: { w.shadingMode }, set: { v in model.updateWorld { $0.shadingMode = v } })) {
-                ForEach(SGShading.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-        }
         SGSection(title: "Stage") {
-            Toggle("Ground", isOn: Binding(get: { w.ground }, set: { v in model.updateWorld { $0.ground = v } })).tint(Theme.tally)
-            ColorPicker("Background", selection: Binding(
-                get: { Color(uiColor: PlatformColor(rgb: w.backgroundColor)) },
-                set: { c in model.updateWorld(coalesce: "bg") { $0.backgroundColor = PlatformColor(c).rgbInt } }
-            ), supportsOpacity: false)
-            Toggle("Room", isOn: Binding(get: { w.roomVisible }, set: { v in model.updateWorld { $0.roomVisible = v } })).tint(Theme.tally)
+            // Four modes read better as a menu than squeezed into a segmented row.
+            HStack {
+                Text("Shading")
+                Spacer(minLength: 8)
+                Picker("Shading", selection: Binding(get: { w.shadingMode }, set: { v in model.updateWorld { $0.shadingMode = v } })) {
+                    ForEach(SGShading.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .font(.system(size: 13))
+            SGToggleRow(title: "Ground", isOn: Binding(get: { w.ground }, set: { v in model.updateWorld { $0.ground = v } }))
+            HStack {
+                Text("Background")
+                Spacer(minLength: 8)
+                ColorPicker("Background", selection: Binding(
+                    get: { Color(uiColor: PlatformColor(rgb: w.backgroundColor)) },
+                    set: { c in model.updateWorld(coalesce: "bg") { $0.backgroundColor = PlatformColor(c).rgbInt } }
+                ), supportsOpacity: false)
+                .labelsHidden()
+            }
+            .font(.system(size: 13))
+            SGToggleRow(title: "Room", isOn: Binding(get: { w.roomVisible }, set: { v in model.updateWorld { $0.roomVisible = v } }))
             if w.roomVisible {
                 SGSlider(title: "Room Width", value: w.roomWidth, range: 1 ... 50, unit: .metres) { v in model.updateWorld(coalesce: "rw") { $0.roomWidth = v } }
                 SGSlider(title: "Room Length", value: w.roomLength, range: 1 ... 50, unit: .metres) { v in model.updateWorld(coalesce: "rl") { $0.roomLength = v } }
                 SGSlider(title: "Room Height", value: w.roomHeight, range: 1 ... 20, unit: .metres) { v in model.updateWorld(coalesce: "rh") { $0.roomHeight = v } }
             }
         }
-        .font(.system(size: 13))
         SGSection(title: "Lighting") {
             SGSlider(title: "Ambient", value: w.ambientIntensity, range: 0 ... 1, unit: .percent) { v in model.updateWorld(coalesce: "amb") { $0.ambientIntensity = v } }
             SGSlider(title: "Sun", value: w.directionalIntensity, range: 0 ... 1, unit: .percent) { v in model.updateWorld(coalesce: "sun") { $0.directionalIntensity = v } }
@@ -561,8 +693,7 @@ private struct SGWorldInspector: View {
             SGSlider(title: "Sun Height", value: w.directionalTilt, range: -.pi ... .pi, unit: .degrees) { v in model.updateWorld(coalesce: "sunt") { $0.directionalTilt = v } }
         }
         SGSection(title: "Fog") {
-            Toggle("Fog", isOn: Binding(get: { w.fogVisible }, set: { v in model.updateWorld { $0.fogVisible = v } }))
-                .font(.system(size: 13)).tint(Theme.tally)
+            SGToggleRow(title: "Fog", isOn: Binding(get: { w.fogVisible }, set: { v in model.updateWorld { $0.fogVisible = v } }))
             if w.fogVisible {
                 SGSlider(title: "Distance", value: w.fogFar, range: 5 ... 200, unit: .metres) { v in model.updateWorld(coalesce: "fog") { $0.fogFar = v } }
             }
@@ -570,8 +701,8 @@ private struct SGWorldInspector: View {
         SGSection(title: "Environment") {
             if let file = w.environmentFile, !file.isEmpty {
                 Text(URL(fileURLWithPath: file).lastPathComponent).font(.system(size: 13, weight: .medium))
-                Toggle("Visible", isOn: Binding(get: { w.environmentVisible }, set: { v in model.updateWorld { $0.environmentVisible = v } })).tint(Theme.tally)
-                Toggle("Grayscale", isOn: Binding(get: { w.environmentGrayscale }, set: { v in model.updateWorld { $0.environmentGrayscale = v } })).tint(Theme.tally)
+                SGToggleRow(title: "Visible", isOn: Binding(get: { w.environmentVisible }, set: { v in model.updateWorld { $0.environmentVisible = v } }))
+                SGToggleRow(title: "Grayscale", isOn: Binding(get: { w.environmentGrayscale }, set: { v in model.updateWorld { $0.environmentGrayscale = v } }))
                 SGSlider(title: "Scale", value: w.environmentScale, range: 0.05 ... 10) { v in model.updateWorld(coalesce: "es") { $0.environmentScale = v } }
                 SGSlider(title: "Rotation", value: w.environmentRotation, range: -.pi ... .pi, unit: .degrees) { v in model.updateWorld(coalesce: "er") { $0.environmentRotation = v } }
                 SGSlider(title: "X", value: w.environmentPosition.x, range: -20 ... 20, unit: .metres) { v in model.updateWorld(coalesce: "ex") { $0.environmentPosition.x = v } }

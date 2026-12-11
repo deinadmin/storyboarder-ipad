@@ -76,6 +76,9 @@ enum Clipboard {
         NSPasteboard.general.readObjects(forClasses: [NSImage.self])?.first.flatMap { ($0 as? NSImage)?.cgImage }
     }
     static var hasImages: Bool { NSPasteboard.general.canReadObject(forClasses: [NSImage.self]) }
+    static var images: [CGImage] {
+        (NSPasteboard.general.readObjects(forClasses: [NSImage.self]) as? [NSImage] ?? []).compactMap(\.cgImage)
+    }
     static func contains(_ type: String) -> Bool {
         NSPasteboard.general.availableType(from: [NSPasteboard.PasteboardType(type)]) != nil
     }
@@ -91,6 +94,7 @@ enum Clipboard {
     #else
     static var image: CGImage? { UIPasteboard.general.image?.cgImage }
     static var hasImages: Bool { UIPasteboard.general.hasImages }
+    static var images: [CGImage] { (UIPasteboard.general.images ?? []).compactMap(\.cgImage) }
     static func contains(_ type: String) -> Bool { UIPasteboard.general.contains(pasteboardTypes: [type]) }
     static func data(_ type: String) -> Data? { UIPasteboard.general.data(forPasteboardType: type) }
     static func set(_ item: [String: Data]) { UIPasteboard.general.items = [item] }
@@ -182,6 +186,23 @@ extension View {
         self
         #else
         toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+
+    @ViewBuilder func zoomTransition(sourceID: some Hashable, in namespace: Namespace.ID) -> some View {
+        #if os(macOS)
+        self
+        #else
+        navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+        #endif
+    }
+
+    /// Keeps a menu open after a toggle in it is chosen (iPad); Mac menus close as they should.
+    @ViewBuilder func menuStaysOpen() -> some View {
+        #if os(macOS)
+        self
+        #else
+        menuActionDismissBehavior(.disabled)
         #endif
     }
 

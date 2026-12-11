@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// App-wide preferences, kept in `UserDefaults`. Read them anywhere through `AppSettings.shared`;
 /// views observe changes as with any `@Observable`.
@@ -97,8 +96,7 @@ final class AppSettings {
     static var supportsProMotion: Bool { maximumFrameRate >= 120 }
 
     static var maximumFrameRate: Int {
-        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
-        return screen?.maximumFramesPerSecond ?? 60
+        PlatformSystem.maximumFramesPerSecond
     }
 
     /// The fastest rate the Shot Generator may draw at while you interact.

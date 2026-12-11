@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import BrushEngine
 import StoryboardKit
 
@@ -44,23 +48,69 @@ final class AppActions {
         }
     }
 
+    #if os(macOS)
+    /// Brings the project browser forward (set by the windows, which hold `openWindow`).
+    @ObservationIgnored var openLibrary: (() -> Void)?
+    /// Opens a project folder in its own window, or brings its window forward.
+    @ObservationIgnored var openProject: ((URL) -> Void)?
+
+    /// On the Mac projects keep their windows: the browser comes forward and asks there.
+    func newProject() { showLibrary { self.showNewProject = true } }
+    func open() { showLibrary { self.showOpen = true } }
+    func settings() {}
+
+    func showLibrary(_ then: (() -> Void)? = nil) {
+        openLibrary?()
+        guard let then else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            then()
+        }
+    }
+    #else
     func newProject() { withLibrary { self.showNewProject = true } }
     func open() { withLibrary { self.showOpen = true } }
     func settings() { withLibrary { self.showSettings = true } }
+    #endif
 }
 
 /// Sends a standard edit action (copy:, paste:, undo via the undo manager…) to whatever has
 /// keyboard focus, so text fields keep ⌘C, ⌘V and ⌘Z while the board menu items own them otherwise.
 enum Responder {
-    static func send(_ selector: Selector) {
+    enum Action { case cut, copy, paste, selectAll }
+
+    #if os(macOS)
+    static func send(_ action: Action) {
+        let selector: Selector = switch action {
+        case .cut: #selector(NSText.cut(_:))
+        case .copy: #selector(NSText.copy(_:))
+        case .paste: #selector(NSText.paste(_:))
+        case .selectAll: #selector(NSText.selectAll(_:))
+        }
+        NSApp.sendAction(selector, to: nil, from: nil)
+    }
+
+    static var undoManager: UndoManager? {
+        NSApp.keyWindow?.firstResponder?.undoManager
+    }
+    #else
+    static func send(_ action: Action) {
+        let selector: Selector = switch action {
+        case .cut: #selector(UIResponderStandardEditActions.cut(_:))
+        case .copy: #selector(UIResponderStandardEditActions.copy(_:))
+        case .paste: #selector(UIResponderStandardEditActions.paste(_:))
+        case .selectAll: #selector(UIResponderStandardEditActions.selectAll(_:))
+        }
         UIApplication.shared.sendAction(selector, to: nil, from: nil, for: nil)
     }
 
     static var undoManager: UndoManager? {
         FirstResponder.find()?.undoManager
     }
+    #endif
 }
 
+#if os(iOS)
 private extension UIResponder {
     @objc func sb_captureFirstResponder(_ sender: Any?) { FirstResponder.found = self }
 }
@@ -73,6 +123,7 @@ private enum FirstResponder {
         return found
     }
 }
+#endif
 
 // MARK: - Menus
 
@@ -123,20 +174,31 @@ struct StoryboarderCommands: Commands {
     // MARK: File
 
     @CommandsBuilder private var file: some Commands {
+        #if os(iOS)
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { actions.settings() }
                 .keyboardShortcut(",", modifiers: .command)
         }
+        #endif
         CommandGroup(replacing: .newItem) {
             Button("New Project…") { actions.newProject() }
                 .keyboardShortcut("n", modifiers: .command)
             Button("Open Script or Project…") { actions.open() }
                 .keyboardShortcut("o", modifiers: .command)
+            #if os(iOS)
             Divider()
             Button("Close Project") { actions.closeProject?() }
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(!actions.projectOpen)
+            #endif
         }
+        #if os(macOS)
+        CommandGroup(before: .windowList) {
+            Button("Project Browser") { actions.showLibrary() }
+                .keyboardShortcut("0", modifiers: [.command, .shift])
+            Divider()
+        }
+        #endif
         CommandGroup(replacing: .saveItem) {
             if let shot {
                 Button("Save Shot to Board") { Task { await shot.saveToBoard() } }
@@ -197,30 +259,30 @@ struct StoryboarderCommands: Commands {
         CommandGroup(replacing: .pasteboard) {
             Button(clipboard == nil ? "Cut" : "Cut Board") {
                 if let clipboard { Task { await clipboard.copyCurrentBoard(); clipboard.deleteCurrentBoard() } }
-                else { Responder.send(#selector(UIResponderStandardEditActions.cut(_:))) }
+                else { Responder.send(.cut) }
             }
             .keyboardShortcut("x", modifiers: .command)
             .disabled(clipboard.map { $0.boards.count < 2 } ?? (session != nil && session?.editingText != true))
             Button(clipboard == nil ? "Copy" : "Copy Board") {
                 if let clipboard { Task { await clipboard.copyCurrentBoard() } }
-                else { Responder.send(#selector(UIResponderStandardEditActions.copy(_:))) }
+                else { Responder.send(.copy) }
             }
             .keyboardShortcut("c", modifiers: .command)
             .disabled(clipboard == nil && session != nil && session?.editingText != true)
             Button("Paste") {
                 if let clipboard { Task { await clipboard.paste() } }
-                else { Responder.send(#selector(UIResponderStandardEditActions.paste(_:))) }
+                else { Responder.send(.paste) }
             }
             .keyboardShortcut("v", modifiers: .command)
             .disabled(clipboard == nil && session != nil && session?.editingText != true)
             Button("Paste and Replace Reference") {
-                guard let clipboard, let image = UIPasteboard.general.image?.cgImage else { return }
+                guard let clipboard, let image = Clipboard.image else { return }
                 Task { await clipboard.replaceReference(with: image) }
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
             .disabled(clipboard == nil)
             Divider()
-            Button("Select All") { Responder.send(#selector(UIResponderStandardEditActions.selectAll(_:))) }
+            Button("Select All") { Responder.send(.selectAll) }
                 .keyboardShortcut("a", modifiers: .command)
                 .disabled(session != nil && session?.editingText != true)
         }
@@ -348,6 +410,21 @@ struct StoryboarderCommands: Commands {
                                                       set: { drawing?.showCaptions = $0 }))
                 .keyboardShortcut("c", modifiers: [])
                 .disabled(drawing == nil)
+            #if os(macOS)
+            Divider()
+            Button("Zoom In") { drawing?.canvasView?.zoom(by: 1.25) }
+                .keyboardShortcut("+", modifiers: .command)
+                .disabled(drawing == nil)
+            Button("Zoom Out") { drawing?.canvasView?.zoom(by: 0.8) }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(drawing == nil)
+            Button("Actual Size") { drawing?.canvasView?.zoomToActualSize() }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .disabled(drawing == nil)
+            Button("Zoom to Fit") { drawing?.canvasView?.resetViewport(animated: true) }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(drawing == nil)
+            #endif
             Divider()
             Toggle("Inspector", isOn: Binding(get: { session?.showInspector == true }, set: { on in
                 guard let drawing else { return }

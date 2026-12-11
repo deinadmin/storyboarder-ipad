@@ -19,6 +19,20 @@ struct LibraryView: View {
     /// The New Project page zooms out of its button.
     static let newProjectSource = "new-project"
     @State private var focusTint: Color = Theme.tally
+    #if os(macOS)
+    @State private var search = ""
+    @State private var selected: URL?
+    #endif
+
+    private var shownEntries: [ProjectLibrary.Entry] {
+        #if os(macOS)
+        let q = search.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return library.entries }
+        return library.entries.filter { $0.name.localizedCaseInsensitiveContains(q) || ($0.script.map { _ in "script".contains(q.lowercased()) } ?? false) }
+        #else
+        return library.entries
+        #endif
+    }
 
     var body: some View {
         @Bindable var actions = actions
@@ -31,9 +45,8 @@ struct LibraryView: View {
                         emptyState
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 32, alignment: .top)], spacing: 40) {
-                            ForEach(library.entries) { entry in
-                                ProjectCard(entry: entry, namespace: namespace, onTint: { focusTint = $0 })
-                                    .onTapGesture { open(entry) }
+                            ForEach(shownEntries) { entry in
+                                card(entry)
                                     .contextMenu { menu(for: entry) }
                                     .transition(.scale(scale: 0.9).combined(with: .opacity))
                             }
@@ -46,9 +59,37 @@ struct LibraryView: View {
             .scrollIndicators(.hidden)
         }
         .hiddenNavigationBar()
+        #if os(macOS)
+        .toolbar {
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup(placement: .automatic) {
+                Button { actions.showOpen = true } label: {
+                    Label("Open", systemImage: "folder")
+                }
+                .help("Open a Script or Project (⌘O)")
+                Button { actions.showNewProject = true } label: {
+                    Label("New Project", systemImage: "plus")
+                }
+                .help("New Project (⌘N)")
+            }
+        }
+        .searchable(text: $search, placement: .toolbar, prompt: "Search Projects")
+        .onKeyPress(.return) {
+            guard let url = selected, let entry = library.entries.first(where: { $0.folderURL == url }) else { return .ignored }
+            open(entry); return .handled
+        }
+        .onKeyPress(.delete, phases: .down) { press in
+            guard press.modifiers.contains(.command), let url = selected,
+                  let entry = library.entries.first(where: { $0.folderURL == url }) else { return .ignored }
+            pendingDelete = entry; return .handled
+        }
+        .onKeyPress(.escape) { selected = nil; return .handled }
+        .focusable()
+        .focusEffectDisabled()
+        #endif
         .task { await library.refresh() }
         .refreshable { await library.refresh() }
-        .fullScreenCover(isPresented: $actions.showNewProject) {
+        .cover(isPresented: $actions.showNewProject, minWidth: 760, minHeight: 560) {
             NewProjectSheet(openScript: {
                 actions.showNewProject = false
                 Task { try? await Task.sleep(for: .milliseconds(550)); actions.showOpen = true }
@@ -56,7 +97,7 @@ struct LibraryView: View {
                 actions.showNewProject = false
                 Task { try? await Task.sleep(for: .milliseconds(550)); open(entry) }
             }
-            .navigationTransition(.zoom(sourceID: Self.newProjectSource, in: namespace))
+            .zoomTransition(sourceID: Self.newProjectSource, in: namespace)
         }
         .projectImporter(isPresented: $actions.showOpen, onOpen: open)
         .sheet(isPresented: $actions.showSettings) { SettingsView() }
@@ -87,7 +128,7 @@ struct LibraryView: View {
         .sheet(item: $sharing) { files in
             ShareSheet(urls: files.urls).presentationDetents([.medium, .large])
         }
-        .fullScreenCover(item: $printing) { entry in
+        .cover(item: $printing) { entry in
             PDFExportView(load: {
                 await Task.detached(priority: .userInitiated) { PDFProjectSource.load(entry) }.value
             }) { printing = nil }
@@ -98,7 +139,8 @@ struct LibraryView: View {
             }
         } message: {
             if let entry = pendingDelete, !entry.isExternal {
-                Text("“\(entry.name)” and all of its drawings will be deleted from this iPad.")
+                Text(Chrome.isMac ? "“\(entry.name)” and all of its drawings will be moved to the Trash."
+                                  : "“\(entry.name)” and all of its drawings will be deleted from this iPad.")
             }
         }
     }
@@ -115,6 +157,7 @@ struct LibraryView: View {
                     .font(Theme.title(54))
                     .foregroundStyle(.primary)
                 Spacer()
+                #if os(iOS)
                 GlassEffectContainer(spacing: 12) {
                     HStack(spacing: 12) {
                         Button { actions.showSettings = true } label: {
@@ -138,6 +181,7 @@ struct LibraryView: View {
                     }
                     .controlSize(.large)
                 }
+                #endif
             }
             Text(library.entries.count == 1 ? "1 PROJECT" : "\(library.entries.count) PROJECTS")
                 .font(Theme.mono(12, weight: .semibold))
@@ -176,7 +220,7 @@ struct LibraryView: View {
         Button("Duplicate", systemImage: "plus.square.on.square") {
             run("Duplicating…") { try ProjectActions.duplicate(entry) }
         }
-        Button("Show in Files", systemImage: "folder") { ProjectActions.showInFiles(entry) }
+        Button(Chrome.isMac ? "Show in Finder" : "Show in Files", systemImage: "folder") { ProjectActions.showInFiles(entry) }
         Divider()
         Button("Share…", systemImage: "square.and.arrow.up") {
             share("Packing “\(entry.name)”…") { [try ProjectActions.archive(entry)] }
@@ -196,6 +240,25 @@ struct LibraryView: View {
         Button(entry.isExternal ? "Remove from Library" : "Delete", systemImage: "trash", role: .destructive) {
             pendingDelete = entry
         }
+    }
+
+    /// A project card. iPad: tap opens. Mac: click selects, double-click (or Return) opens.
+    @ViewBuilder private func card(_ entry: ProjectLibrary.Entry) -> some View {
+        let c = ProjectCard(entry: entry, namespace: namespace, onTint: { focusTint = $0 })
+        #if os(macOS)
+        c
+            .background {
+                // Finder's selection: a soft plate behind the whole card.
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color.accentColor.opacity(selected == entry.folderURL ? 0.22 : 0))
+                    .padding(-12)
+                    .animation(.easeOut(duration: 0.12), value: selected)
+            }
+            .onTapGesture(count: 2) { open(entry) }
+            .simultaneousGesture(TapGesture().onEnded { selected = entry.folderURL })
+        #else
+        c.onTapGesture { open(entry) }
+        #endif
     }
 
     private func rename(_ entry: ProjectLibrary.Entry) {

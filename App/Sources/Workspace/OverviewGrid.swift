@@ -10,6 +10,18 @@ struct OverviewGrid: View {
     /// The current board is in flight, so its card waits empty for it to land.
     var flying: Bool
     var frames: CardFrames
+    /// The board being dragged to a new place, by uid.
+    @State private var dragging: String?
+
+    /// A card's slot, keyed by its board (not its position) so a moved board glides to its place.
+    private struct Slot: Identifiable {
+        var index: Int
+        var id: String
+    }
+
+    private func slots(_ indices: some Sequence<Int>) -> [Slot] {
+        indices.map { Slot(index: $0, id: session.boards[$0].uid) }
+    }
 
     /// How the cards (and shot headers) fade as Boards comes in and goes.
     static func fade(_ active: Bool) -> Animation {
@@ -51,7 +63,7 @@ struct OverviewGrid: View {
                 if hasShots {
                     ForEach(groups) { group in
                         Section {
-                            ForEach(group.indices, id: \.self) { card($0) }
+                            ForEach(slots(group.indices)) { card($0.index) }
                         } header: {
                             ShotHeader(group: group)
                                 .opacity(active ? 1 : 0)
@@ -59,15 +71,18 @@ struct OverviewGrid: View {
                         }
                     }
                 } else {
-                    ForEach(session.boards.indices, id: \.self) { card($0) }
+                    ForEach(slots(session.boards.indices)) { card($0.index) }
                 }
             }
             .padding(.horizontal, 40)
-            .padding(.top, 92)
+            .padding(.top, Chrome.top(92))
             .padding(.bottom, 60)
         }
         .scrollIndicators(.hidden)
+        // A board let go between cards still lands (and ends the drag's undo step).
+        .onDrop(of: [.text], delegate: ReorderEnd(session: session, dragging: $dragging))
         .allowsHitTesting(active)
+        .onChange(of: active) { _, a in if !a { dragging = nil } }
     }
 
     private func card(_ index: Int) -> some View {
@@ -80,6 +95,15 @@ struct OverviewGrid: View {
                 session.mode = .draw
             }
             .contextMenu { BoardMenu(index: index) }
+            .opacity(dragging == board.uid ? 0.35 : 1)
+            // Drag a card (long-press first on the iPad) and the others make room as it passes;
+            // one undo step per drag.
+            .onDrag {
+                session.beginReorder()
+                dragging = board.uid
+                return NSItemProvider(object: board.uid as NSString)
+            }
+            .onDrop(of: [.text], delegate: ReorderDrop(target: board.uid, session: session, dragging: $dragging))
             // The card's layout slot: its picture sits at the top, full width, at the board's aspect.
             .background(
                 GeometryReader { g in
@@ -89,6 +113,21 @@ struct OverviewGrid: View {
                 }
             )
             .id(board.uid)
+    }
+}
+
+/// Ends a board drag dropped on the grid but not on a card.
+private struct ReorderEnd: DropDelegate {
+    let session: ProjectSession
+    @Binding var dragging: String?
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard dragging != nil else { return false }
+        dragging = nil
+        session.endReorder()
+        return true
     }
 }
 
@@ -377,17 +416,22 @@ struct BoardsTopScrim: View {
     var dim: Double
     var tint: Color
     /// From the top of the screen (status bar included) to where the fade has gone.
-    var height: CGFloat = 132
+    /// On the Mac it only has the title bar to cover (no floating bar below it), so it ends just
+    /// past the toolbar and stays faint, never reaching the first row of boards.
+    var height: CGFloat = Chrome.isMac ? 64 : 132
+    private var peak: (blur: Double, room: Double, hold: Double) {
+        Chrome.isMac ? (0.7, 0.6, 0.35) : (1, 0.9, 0.3)
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
             Rectangle()
                 .fill(.ultraThinMaterial)
                 .frame(height: height)
-                .mask(Self.fade(peak: 1, hold: 0.3))
+                .mask(Self.fade(peak: peak.blur, hold: peak.hold))
             RoomBackground(dim: dim, tint: tint)
                 .mask(alignment: .top) {
-                    Self.fade(peak: 0.9, hold: 0.5).frame(height: height)
+                    Self.fade(peak: peak.room, hold: Chrome.isMac ? peak.hold : 0.5).frame(height: height)
                 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

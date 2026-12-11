@@ -13,6 +13,10 @@ extension RGB {
     }
 }
 
+/// The rail's scale: the iPad's touch-sized rail, at Mac control size on the Mac (in points, so
+/// it follows the display's scaling setting like the rest of the window's controls).
+private let k: CGFloat = Chrome.isMac ? 0.76 : 1
+
 extension Tool {
     var symbol: String {
         switch self {
@@ -81,11 +85,11 @@ struct ToolRail: View {
         let erasing = session.tool == .eraser
         let current = session.selecting ? ToolColumn.lasso : (Tool.allCases.firstIndex(of: session.tool) ?? 0)
 
-        return VStack(spacing: 12) {
+        return VStack(spacing: 12 * k) {
             ToolColumn(current: current)
                 .equatable()
 
-            VStack(spacing: 14) {
+            VStack(spacing: 14 * k) {
                 RailSlider(value: sizeBinding, range: 0...1, label: sizeLabel(settings.size)) { _ in
                     SizeDot(size: settings.size, color: erasing ? .gray : Color(settings.color), opacity: settings.opacity)
                 }
@@ -93,15 +97,15 @@ struct ToolRail: View {
                     Circle()
                         .fill(Color(settings.color).opacity(v))
                         .overlay(Circle().strokeBorder(.primary.opacity(0.15)))
-                        .frame(width: 14, height: 14)
+                        .frame(width: 14 * k, height: 14 * k)
                 }
                 .allowsHitTesting(!erasing)
                 .opacity(erasing ? 0.35 : 1)
             }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 6)
+            .padding(.vertical, 12 * k)
+            .padding(.horizontal, 6 * k)
             // Only the thumbs react to touch; the panel stays still under them.
-            .glassEffect(.regular, in: .rect(cornerRadius: 28))
+            .glassEffect(.regular, in: .rect(cornerRadius: 28 * k))
 
             Group {
                 if compact {
@@ -110,8 +114,8 @@ struct ToolRail: View {
                 } else {
                     PaletteColumn(color: settings.color, palette: settings.palette)
                         .equatable()
-                        .padding(8)
-                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 28))
+                        .padding(8 * k)
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 28 * k))
                 }
             }
             // The eraser has no color: dim the palette rather than remove it, so nothing moves.
@@ -152,10 +156,10 @@ private struct ToolColumn: View, Equatable {
     let current: Int
     @Environment(\.colorScheme) private var scheme
 
-    private static let row: CGFloat = 48
-    private static let gap: CGFloat = 11
-    private static let pad: CGFloat = 5
-    private static let width: CGFloat = 46
+    private static let row: CGFloat = 48 * k
+    private static let gap: CGFloat = 11 * k
+    private static let pad: CGFloat = 5 * k
+    private static let width: CGFloat = 46 * k
     /// Above the first row and below the lasso: rows are taller than the lens, so this is
     /// trimmed by the difference to leave the lens the same margin there as at its sides,
     /// concentric with the column's rounded ends.
@@ -175,7 +179,7 @@ private struct ToolColumn: View, Equatable {
     }
 
     var body: some View {
-        LensBar(axis: .vertical, shape: .rounded(28), slots: Self.slots, selected: current,
+        LensBar(axis: .vertical, shape: .rounded(28 * k), slots: Self.slots, selected: current,
                 content: { glyphs(tinted: $0) },
                 onEnd: { target, moved in
                     // A plain tap on the lasso while it's on puts the pencil back in hand.
@@ -202,7 +206,7 @@ private struct ToolColumn: View, Equatable {
                     .accessibilityAction { pick(i) }
             }
             Capsule().fill((scheme == .dark ? Color.white : Color.black).opacity(0.14))
-                .frame(width: 26, height: 1).frame(height: Self.gap)
+                .frame(width: 26 * k, height: 1).frame(height: Self.gap)
             ToolGlyph(symbol: "lasso", tinted: tinted)
                 .equatable()
                 .frame(height: Self.row)
@@ -239,9 +243,9 @@ private struct ToolGlyph: View, Equatable {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 19, weight: .medium))
+            .font(.system(size: 19 * k, weight: .medium))
             .foregroundStyle(tinted ? Theme.tally : scheme == .dark ? Color.white : Color.black)
-            .frame(width: 46, height: 46)
+            .frame(width: 46 * k, height: 46 * k)
         .contentShape(.circle)
         .pointerHighlight()
     }
@@ -256,20 +260,21 @@ private struct RailSlider<Thumb: View>: View {
     @State private var dragging = false
     @State private var dragStart: Double?
 
-    private let height: CGFloat = 118
+    private let height: CGFloat = 118 * k
+    private let knob: CGFloat = 34 * k
 
     var body: some View {
         let t = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
         ZStack(alignment: .bottom) {
-            Capsule().fill(.primary.opacity(0.08)).frame(width: 8)
-            Capsule().fill(.primary.opacity(0.3)).frame(width: 8, height: max(8, height * t))
+            Capsule().fill(.primary.opacity(0.08)).frame(width: 8 * k)
+            Capsule().fill(.primary.opacity(0.3)).frame(width: 8 * k, height: max(8 * k, height * t))
             thumb(value)
-                .frame(width: 34, height: 34)
+                .frame(width: knob, height: knob)
                 .glassEffect(.regular.tint(.white.opacity(0.12)).interactive(), in: .circle)
                 .scaleEffect(dragging ? 1.22 : 1)
-                .offset(y: -(height - 34) * t)
+                .offset(y: -(height - knob) * t)
         }
-        .frame(width: 40, height: height)
+        .frame(width: 40 * k, height: height)
         .contentShape(.rect)
         .overlay(alignment: .leading) {
             if dragging {
@@ -279,7 +284,7 @@ private struct RailSlider<Thumb: View>: View {
                     .padding(.vertical, 6)
                     .glassEffect(.regular, in: .capsule)
                     .fixedSize()
-                    .offset(x: 56, y: height / 2 - 17 - (height - 34) * t)
+                    .offset(x: 56 * k, y: height / 2 - knob / 2 - (height - knob) * t)
                     .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .leading)))
             }
         }
@@ -287,7 +292,7 @@ private struct RailSlider<Thumb: View>: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { g in
                     if dragStart == nil { dragStart = value; withAnimation(Theme.snap) { dragging = true } }
-                    let delta = -g.translation.height / (height - 34) * (range.upperBound - range.lowerBound)
+                    let delta = -g.translation.height / (height - knob) * (range.upperBound - range.lowerBound)
                     value = min(max((dragStart ?? value) + delta, range.lowerBound), range.upperBound)
                 }
                 .onEnded { _ in
@@ -313,7 +318,7 @@ private struct SizeDot: View {
     var body: some View {
         Circle()
             .fill(color.opacity(max(0.35, opacity)))
-            .frame(width: min(26, max(3, sqrt(size) * 2.6)), height: min(26, max(3, sqrt(size) * 2.6)))
+            .frame(width: min(26 * k, max(3, sqrt(size) * 2.6 * k)), height: min(26 * k, max(3, sqrt(size) * 2.6 * k)))
     }
 }
 
@@ -326,14 +331,14 @@ private struct PaletteColumn: View, Equatable {
     static func == (a: Self, b: Self) -> Bool { a.color == b.color && a.palette == b.palette }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 8 * k) {
             ForEach(Array(palette.enumerated()), id: \.offset) { i, rgb in
                 let selected = rgb == color
                 Circle()
                     .fill(Color(rgb))
                     .overlay(Circle().strokeBorder(.white, lineWidth: selected ? 2.5 : 1))
                     .overlay(Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.5))
-                    .frame(width: 28, height: 28)
+                    .frame(width: 28 * k, height: 28 * k)
                     .scaleEffect(selected ? 1.12 : 1)
                     .shadow(color: selected ? Color(rgb).opacity(0.6) : .clear, radius: 6)
                     .contentShape(.circle)
@@ -345,14 +350,34 @@ private struct PaletteColumn: View, Equatable {
                     .accessibilityLabel("Palette color \(i + 1)")
                     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
+            #if os(macOS)
+            // The Mac's color well is a wide capsule; a round button opening the Colors panel
+            // keeps the column of circles.
+            Button {
+                ColorPanel.show(color: Color(color)) { c in session.updateSettings { $0.color = RGB(c) } }
+            } label: {
+                Circle()
+                    .fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center))
+                    .overlay(Circle().fill(Color(color)).padding(6 * k))
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                    .frame(width: 28 * k, height: 28 * k)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .padding(3 * k)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .help("Custom Color…")
+            .accessibilityLabel("Custom color")
+            #else
             ColorPicker("Custom color", selection: Binding(
                 get: { Color(color) },
                 set: { c in session.updateSettings { $0.color = RGB(c) } }
             ), supportsOpacity: false)
             .labelsHidden()
-            .frame(width: 28, height: 28)
-            .padding(3)
+            .frame(width: 28 * k, height: 28 * k)
+            .padding(3 * k)
             .glassEffect(.regular.interactive(), in: .circle)
+            #endif
         }
     }
 }
@@ -371,8 +396,8 @@ private struct CompactPalette: View, Equatable {
             Circle()
                 .fill(Color(color))
                 .overlay(Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.5))
-                .frame(width: 32, height: 32)
-                .padding(7)
+                .frame(width: 32 * k, height: 32 * k)
+                .padding(7 * k)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -381,9 +406,35 @@ private struct CompactPalette: View, Equatable {
         .accessibilityLabel("Color palette")
         .popover(isPresented: $open, arrowEdge: .leading) {
             PaletteColumn(color: color, palette: palette)
-                .padding(12)
+                .padding(12 * k)
                 .environment(session)
                 .presentationCompactAdaptation(.popover)
         }
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// The shared Colors panel, reporting to whichever swatch opened it last.
+@MainActor
+enum ColorPanel {
+    private final class Target: NSObject {
+        var onChange: ((Color) -> Void)?
+        @objc func changed(_ panel: NSColorPanel) { onChange?(Color(nsColor: panel.color)) }
+    }
+    private static let target = Target()
+
+    static func show(color: Color, onChange: @escaping (Color) -> Void) {
+        let panel = NSColorPanel.shared
+        target.onChange = nil
+        panel.showsAlpha = false
+        panel.color = NSColor(color)
+        target.onChange = onChange
+        panel.setTarget(target)
+        panel.setAction(#selector(Target.changed(_:)))
+        panel.isContinuous = true
+        panel.orderFront(nil)
+    }
+}
+#endif
