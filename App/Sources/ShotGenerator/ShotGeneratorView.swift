@@ -26,16 +26,17 @@ extension BoardLayout {
     /// The 3D viewport: the board's frame, as large as the room around the chrome allows.
     static func shotGenerator(in size: CGSize, aspect: Double, sidebar: Double) -> CGRect {
         let i = sgStageInsets(sidebar: sidebar)
-        return fit(CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)), aspect)
+        return fit(CGRect(origin: .zero, size: size).inset(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing), aspect)
     }
 
     /// The chrome's margin off the screen edges (the joystick's corner, the inspector).
     static let sgEdge: CGFloat = 16
 
     /// The camera strip's room: right of the joystick in the bottom-left corner, up to the
-    /// sidebar (or the screen edge once it is closed). The strip is centred in it.
-    static func sgStripInsets(sidebar: Bool) -> EdgeInsets {
-        let joystick = SGJoystick.width + 2 * sgEdge
+    /// sidebar (or the screen edge once it is closed). The strip is centred in it. In portrait
+    /// the joystick stands above the strip instead, so the strip takes the full width.
+    static func sgStripInsets(sidebar: Bool, portrait: Bool = false) -> EdgeInsets {
+        let joystick = portrait ? sgEdge : SGJoystick.width + 2 * sgEdge
         let right = sidebar ? sgInspectorWidth + sgInspectorInsets.trailing + sgEdge : sgEdge
         return EdgeInsets(top: 0, leading: joystick, bottom: sgEdge, trailing: right)
     }
@@ -183,6 +184,8 @@ struct ShotGeneratorChrome: View {
     /// The Shot Generator is the mode on screen: the chrome slides in.
     var visible: Bool
     @State private var tab: SGInspectorTab = .inspector
+    @State private var portrait = false
+    @State private var stripHeight: CGFloat = 56
 
     var body: some View {
         let model = session.shotGenerator
@@ -197,12 +200,13 @@ struct ShotGeneratorChrome: View {
                     .transition(SlideOff(edge: .leading))
 
                 // The camera joystick, set into the bottom-left corner; the camera strip keeps
-                // to its right.
+                // to its right. In portrait there isn't the width for both side by side, so the
+                // joystick stands on top of the strip.
                 SGJoystick()
                     .environment(model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(.leading, BoardLayout.sgEdge)
-                    .padding(.bottom, BoardLayout.sgEdge)
+                    .padding(.bottom, BoardLayout.sgEdge + (portrait ? stripHeight + 12 : 0))
                     .transition(SlideOff(edge: .leading))
             }
             // The right column: the inspector, and under it the map, which keeps the whole
@@ -234,11 +238,12 @@ struct ShotGeneratorChrome: View {
             if visible, let model {
                 // Centred between the joystick and the sidebar (or the screen edge once the
                 // sidebar is closed); it glides with the sidebar's spring.
-                let s = BoardLayout.sgStripInsets(sidebar: session.sgSidebar)
-                SGCameraStrip()
+                let s = BoardLayout.sgStripInsets(sidebar: session.sgSidebar, portrait: portrait)
+                SGCameraStrip(iconsOnly: portrait)
                     .environment(model)
                     // Free to take the room it is offered: it drops its labels when that is short.
                     .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { stripHeight = $0 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.leading, s.leading).padding(.trailing, s.trailing)
                     .padding(.bottom, s.bottom)
@@ -249,6 +254,9 @@ struct ShotGeneratorChrome: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                     .padding(.top, 70)
             }
+        }
+        .onGeometryChange(for: Bool.self, of: { $0.size.height > $0.size.width }) { new in
+            withAnimation(Theme.panel) { portrait = new }
         }
         .onChange(of: model?.selection) { _, new in
             if new?.isEmpty == false { tab = .inspector }
@@ -475,6 +483,8 @@ private struct SGAddRail: View {
 
 private struct SGCameraStrip: View {
     @Environment(ShotGeneratorModel.self) private var model
+    /// Icons only, whatever the room (portrait, where the joystick stands over the strip).
+    var iconsOnly = false
 
     /// The strip's width with its labels, measured whenever it shows them.
     @State private var fullWidth: CGFloat?
@@ -489,7 +499,7 @@ private struct SGCameraStrip: View {
         // rather than ViewThatFits: that built and sized a second strip, and the two system
         // sliders kept re-laying each other out, which hung the main thread. The full width is
         // only taken while the labels show, so it never depends on the choice it drives.
-        let compact = (fullWidth ?? 0) + 2 * Self.inset > available
+        let compact = iconsOnly || (fullWidth ?? 0) + 2 * Self.inset > available
         content(compact: compact)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
                 if !compact { fullWidth = w }
@@ -566,14 +576,20 @@ private struct SGCameraStrip: View {
             }
             .buttonStyle(.plain)
 
-            Divider().frame(height: 22)
+            // Exploring frames shots around a character: offered only once a visible one is in
+            // the scene, as `exploreShots` needs.
+            if model.scene.characters.contains(where: \.visible) {
+                Divider().frame(height: 22)
 
-            Button { model.exploring = true } label: {
-                label("Explore", "sparkles.rectangle.stack", compact: compact)
+                Button { model.exploring = true } label: {
+                    label("Explore", "sparkles.rectangle.stack", compact: compact)
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
-            .buttonStyle(.plain)
         }
         .fixedSize()
+        .animation(.snappy(duration: 0.25), value: model.scene.characters.contains(where: \.visible))
     }
 }
 
@@ -691,7 +707,7 @@ struct SGShotExplorer: View {
                 .padding(20)
             }
             .navigationTitle("Shot Explorer")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {

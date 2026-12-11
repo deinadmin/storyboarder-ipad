@@ -16,12 +16,12 @@ enum BoardLayout {
 
     static func stage(in size: CGSize, aspect: Double, inspector: Bool, script: Bool) -> CGRect {
         let i = stageInsets(inspector: inspector, script: script)
-        return fit(CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing)), aspect)
+        return fit(CGRect(origin: .zero, size: size).inset(top: i.top, left: i.leading, bottom: i.bottom, right: i.trailing), aspect)
     }
 
     /// Letterboxed, centred, with room underneath for the caption.
     static func screening(in size: CGSize, aspect: Double) -> CGRect {
-        fit(CGRect(origin: .zero, size: size).inset(by: UIEdgeInsets(top: 40, left: 60, bottom: 130, right: 60)), aspect)
+        fit(CGRect(origin: .zero, size: size).inset(top: 40, left: 60, bottom: 130, right: 60), aspect)
     }
 
     static func fit(_ avail: CGRect, _ aspect: Double) -> CGRect {
@@ -37,17 +37,39 @@ struct BoardShadow: Equatable {
     var white: Double = 0
     var radius: CGFloat = 0
     var y: CGFloat = 0
+    /// How much of the live canvas's own sheet shadow it wears (`SheetShadow`), 0...1.
+    var sheet: Double = 0
 
     static let none = BoardShadow()
     static let card = BoardShadow(white: 0.22, radius: 34)          // OverviewCard, current
     static let screen = BoardShadow(white: 0.18, radius: 60)        // ScreeningView
-    /// The live canvas's own sheet shadow (CanvasEngine), so the hand-over doesn't pop.
-    static let sheet = BoardShadow(black: Double(CanvasEngine.sheetShadow), radius: 24, y: 12)
+    /// The live canvas's own sheet shadow, drawn the canvas's way, so the hand-over doesn't pop.
+    static let sheet = BoardShadow(sheet: 1)
 
     func mix(_ other: BoardShadow, _ t: Double) -> BoardShadow {
         func l(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }
         return BoardShadow(black: l(black, other.black), white: l(white, other.white),
-                           radius: CGFloat(l(radius, other.radius)), y: CGFloat(l(y, other.y)))
+                           radius: CGFloat(l(radius, other.radius)), y: CGFloat(l(y, other.y)),
+                           sheet: l(sheet, other.sheet))
+    }
+}
+
+/// The live canvas's drop shadow (CanvasEngine), cast by a picture of the sheet standing in for
+/// it: the same falloff, computed the same way, rather than a blur that only resembles it, so
+/// the shadow doesn't jump when the canvas takes over. Sits behind a view of the sheet's size.
+struct SheetShadow: View {
+    var size: CGSize
+    /// 0...1 of the canvas's own shadow.
+    var amount: Double = 1
+
+    var body: some View {
+        let blur = CGFloat(CanvasEngine.sheetShadowBlur)
+        let pad = blur * 2
+        Rectangle()
+            .frame(width: size.width + pad * 2, height: size.height + pad * 2)
+            .colorEffect(ShaderLibrary.sheetShadow(.float4(pad, pad, size.width, size.height), .float(blur),
+                                                   .float(Double(CanvasEngine.sheetShadow) * amount)))
+            .allowsHitTesting(false)
     }
 }
 
@@ -151,6 +173,9 @@ struct FlightFrame: ViewModifier {
                     .fill(.white)
                     .shadow(color: Color(white: tone, opacity: max(shadow.black, shadow.white)),
                             radius: shadow.radius, y: shadow.y)
+            }
+            .background {
+                if shadow.sheet > 0 { SheetShadow(size: rect.size, amount: shadow.sheet) }
             }
             .position(x: rect.midX, y: rect.midY)
     }

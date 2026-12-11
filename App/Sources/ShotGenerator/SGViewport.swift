@@ -79,7 +79,6 @@ final class SGViewport {
             node.entity.isEnabled = o.visible && id != hidden
         }
     }
-    private var flightUpdates: Cancellable?
     static let flightDuration: CFTimeInterval = 0.6
     /// Called on every frame of a flight, so overlays that project through the camera follow it.
     var onCameraMoved: (() -> Void)?
@@ -93,13 +92,70 @@ final class SGViewport {
 
     private func startFlight(from previous: String) {
         // Retargeted mid-flight: the camera we were heading for is the one we now leave.
+        // Stepped from `frameTick`, so every rendered frame has a fresh pose.
         cameraFlight = (camera.position, camera.orientation, shotFov, CACurrentMediaTime(), previous)
         flightProgress = 0
-        guard flightUpdates == nil else { return }
-        // Stepped from RealityKit's own frame update, so every rendered frame has a fresh pose.
-        flightUpdates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stepFlight() }
+    }
+
+    // MARK: frame pacing
+
+    /// RealityKit's per-frame update, run just before each frame renders.
+    private var frameUpdates: Cancellable?
+    /// A scene that arrived after this frame already had one applied: it waits for the next frame.
+    private var pending: (scene: SGScene, selection: Set<String>, hiddenGizmos: Bool)?
+    private var appliedThisFrame = false
+    /// Called after each scene is applied, so overlays that project through the camera refresh.
+    var onApplied: (() -> Void)?
+
+    private func frameTick() {
+        appliedThisFrame = false
+        flushPending()
+        if cameraFlight != nil { stepFlight() }
+    }
+
+    private func flushPending() {
+        guard let p = pending else { return }
+        pending = nil
+        appliedThisFrame = true
+        applyNow(p.scene, selection: p.selection, hiddenGizmos: p.hiddenGizmos)
+    }
+
+    /// ARView has no draw-on-demand mode, so a still scene is redrawn at a low rate instead.
+    private static let idleDelay: CFTimeInterval = 0.6
+    private var idle = false
+    private var lastActivity: CFTimeInterval = 0
+    private var idleCheck: Task<Void, Never>?
+
+    /// Back to the full frame rate; it drops again once nothing has changed for a moment.
+    func noteActivity() {
+        lastActivity = CACurrentMediaTime()
+        if idle {
+            idle = false
+            arView?.__preferredFrameRate = Float(settings.sgActiveFrameRate)
         }
+        guard idleCheck == nil, settings.sgIdlePowerSaving else { return }
+        idleCheck = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let wait = self?.idleWait() else { return }
+                if wait <= 0 { self?.goIdle(); return }
+                try? await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+
+    private func idleWait() -> CFTimeInterval {
+        // A camera flight keeps the full rate until it lands.
+        if cameraFlight != nil { return Self.idleDelay }
+        // Power saving turned off: end the check (goIdle then leaves the rate alone).
+        if !settings.sgIdlePowerSaving { return 0 }
+        return Self.idleDelay - (CACurrentMediaTime() - lastActivity)
+    }
+
+    private func goIdle() {
+        idleCheck = nil
+        guard settings.sgIdlePowerSaving else { return }
+        idle = true
+        arView?.__preferredFrameRate = 20
     }
 
     private func stepFlight() {
@@ -122,8 +178,7 @@ final class SGViewport {
         cameraFlight = nil
         flightProgress = 0
         updateCameraBodies([from, activeCameraID])
-        flightUpdates?.cancel()
-        flightUpdates = nil
+        noteActivity()
         if let target = cameraTarget { placeCamera(target.position, target.orientation, fov: target.fov) }
         onCameraMoved?()
     }
@@ -134,7 +189,11 @@ final class SGViewport {
         shotRect = rect
         overscan = Float(size.height / rect.height)
         updateFieldOfView()
+        for n in nodes.values { n.setOutlineScale(outlineScale) }
     }
+
+    /// Outlines are sized against the shot, as on the desktop, not the wider live view.
+    var outlineScale: Float { 1 / max(overscan, 0.01) }
 
     private func updateFieldOfView() {
         let half = shotFov * .pi / 360
@@ -149,10 +208,14 @@ final class SGViewport {
         arView.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableGroundingShadows, .disableCameraGrain,
                                 .disableFaceMesh, .disableHDR, .disablePersonOcclusion]
         arView.environment.background = .color(.init(white: 0.9, alpha: 1))
-        // An editor doesn't need 120 fps; halving the frames halves GPU and compositor load.
-        arView.__preferredFrameRate = 60
-        arView.contentScaleFactor = Self.liveScale
+        // 60 fps unless ProMotion is turned on in Settings: half the frames, half the GPU load.
+        arView.__preferredFrameRate = Float(settings.sgActiveFrameRate)
+        arView.contentScaleFactor = liveScale
+        observeSettings()
         arView.scene.addAnchor(root)
+        frameUpdates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
+            MainActor.assumeIsolated { self?.frameTick() }
+        }
         root.addChild(camera)
         root.addChild(sun)
         root.addChild(fill)
@@ -233,6 +296,11 @@ final class SGViewport {
     /// it go, so nothing from this session stays in the renderer the next one uses.
     func tearDown() {
         guard let view = arView else { return }
+        frameUpdates?.cancel()
+        frameUpdates = nil
+        idleCheck?.cancel()
+        idleCheck = nil
+        pending = nil
         view.scene.anchors.removeAll()
         view.gestureRecognizers?.forEach(view.removeGestureRecognizer)
         view.removeFromSuperview()
@@ -308,13 +376,34 @@ final class SGViewport {
 
     // MARK: apply
 
+    /// Shows `scene`. Touches can arrive faster than frames are drawn (120 Hz on ProMotion),
+    /// so at most one scene is applied per frame: the first right away, for the lowest latency,
+    /// and any later one in the same frame just before the next frame renders.
     func apply(_ scene: SGScene, selection: Set<String>, hiddenGizmos: Bool = false) {
+        guard let arView else { return }
+        noteActivity()
+        // Off screen RealityKit may not tick frames, so nothing would pick up a waiting scene.
+        if appliedThisFrame && arView.window != nil {
+            pending = (scene, selection, hiddenGizmos)
+        } else {
+            pending = nil
+            appliedThisFrame = true
+            applyNow(scene, selection: selection, hiddenGizmos: hiddenGizmos)
+        }
+    }
+
+    private var backgroundKey: Int?
+
+    private func applyNow(_ scene: SGScene, selection: Set<String>, hiddenGizmos: Bool) {
         let world = scene.world
         let shadingChanged = world.shadingMode != shading
         shading = world.shadingMode
         self.selection = selection
 
-        arView.environment.background = .color(UIColor(rgb: world.backgroundColor))
+        if world.backgroundColor != backgroundKey {
+            backgroundKey = world.backgroundColor
+            arView.environment.background = .color(PlatformColor(rgb: world.backgroundColor))
+        }
         ground.isEnabled = world.ground
         let ambient = world.ambientIntensity
         if ambient != ambientKey {
@@ -344,17 +433,9 @@ final class SGViewport {
         lastScene = scene
 
         // Characters first, so attachables can find their bones.
-        let ordered = scene.all.sorted { ($0.type == .attachable ? 1 : 0) < ($1.type == .attachable ? 1 : 0) }
-        for object in ordered {
-            let node = nodes[object.id] ?? {
-                let n = SGNode(id: object.id)
-                root.addChild(n.entity)
-                nodes[object.id] = n
-                return n
-            }()
-            node.update(object, viewport: self, selected: selection.contains(object.id) || (object.group.map(selection.contains) ?? false),
-                        shading: shading, force: shadingChanged, activeCamera: hiddenCamera ?? "", hideGizmos: hiddenGizmos || gizmosHidden)
-        }
+        let all = scene.all
+        for object in all where object.type != .attachable { update(object, hiddenGizmos: hiddenGizmos, shadingChanged: shadingChanged) }
+        for object in all where object.type == .attachable { update(object, hiddenGizmos: hiddenGizmos, shadingChanged: shadingChanged) }
 
         if let cam = scene[scene.activeCamera] {
             cameraTarget = (cam.position, cam.orientation, Float(cam.fov))
@@ -365,6 +446,18 @@ final class SGViewport {
             camera.camera.near = 0.01
             camera.camera.far = 1000
         }
+        onApplied?()
+    }
+
+    private func update(_ object: SGObject, hiddenGizmos: Bool, shadingChanged: Bool) {
+        let node = nodes[object.id] ?? {
+            let n = SGNode(id: object.id)
+            root.addChild(n.entity)
+            nodes[object.id] = n
+            return n
+        }()
+        node.update(object, viewport: self, selected: selection.contains(object.id) || (object.group.map(selection.contains) ?? false),
+                    shading: shading, force: shadingChanged, activeCamera: hiddenCamera ?? "", hideGizmos: hiddenGizmos || gizmosHidden)
     }
 
     func setGizmosHidden(_ hidden: Bool) {
@@ -442,27 +535,52 @@ final class SGViewport {
 
     // MARK: rendering
 
-    /// Renders the shot exactly as framed, without helpers.
-    /// The live view's render scale. The Simulator composites every Metal frame on the Mac,
-    /// and at full Retina size it runs out of drawables and stalls for up to a second; a real
-    /// iPad renders at its native scale.
-    #if targetEnvironment(simulator)
-    static let liveScale: CGFloat = 1
-    #else
-    static let liveScale: CGFloat = 2
-    #endif
+    private var settings: AppSettings { .shared }
 
-    func snapshot() async -> UIImage? {
+    /// The live view's render scale, from the Render Resolution setting. The Simulator
+    /// composites every Metal frame on the Mac, and at full Retina size it runs out of drawables
+    /// and stalls for up to a second, so it always renders at 1×.
+    private var liveScale: CGFloat {
+        #if targetEnvironment(simulator)
+        1
+        #else
+        min(settings.sgRenderQuality.scale, arView?.window?.screen.scale ?? 2)
+        #endif
+    }
+
+    /// Follows the Shot Generator settings while the view is up.
+    private func observeSettings() {
+        withObservationTracking {
+            _ = settings.sgProMotion
+            _ = settings.sgRenderQuality
+            _ = settings.sgIdlePowerSaving
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, arView != nil else { return }
+                arView.contentScaleFactor = liveScale
+                idle = true             // makes noteActivity set the new rate
+                noteActivity()
+                observeSettings()
+            }
+        }
+    }
+
+    /// Renders the shot exactly as framed, without helpers.
+
+    func snapshot() async -> PlatformImage? {
         // A shot is always rendered from where the camera is, never from mid-flight.
+        flushPending()
+        for n in nodes.values { n.flushMorphs() }
+        noteActivity()
         if cameraFlight != nil { finishFlight() }
         let hidden = gizmosHidden
         setGizmosHidden(true)
         for n in nodes.values { n.setSelectionHidden(true) }
         // Saved shots always render at full resolution.
         arView.contentScaleFactor = 2
-        defer { arView.contentScaleFactor = Self.liveScale }
+        defer { arView.contentScaleFactor = liveScale }
         try? await Task.sleep(for: .milliseconds(120))
-        let image: UIImage? = await withCheckedContinuation { c in
+        let image: PlatformImage? = await withCheckedContinuation { c in
             arView.snapshot(saveToHDR: false) { c.resume(returning: $0) }
         }
         setGizmosHidden(hidden)
@@ -471,13 +589,13 @@ final class SGViewport {
     }
 
     /// The part of a whole-view snapshot the camera frames.
-    private func cropToShot(_ image: UIImage) -> UIImage {
+    private func cropToShot(_ image: PlatformImage) -> PlatformImage {
         guard let shot = shotRect, let cg = image.cgImage, let arView, arView.bounds.width > 0 else { return image }
         let scale = CGFloat(cg.width) / arView.bounds.width
         let crop = CGRect(x: shot.minX * scale, y: shot.minY * scale, width: shot.width * scale, height: shot.height * scale)
             .integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
         guard !crop.isEmpty, let cropped = cg.cropping(to: crop) else { return image }
-        return UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
+        return PlatformImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
     }
 }
 
@@ -498,6 +616,16 @@ private final class SGNode {
     private var shading: SGShading = .outline
     private var skinned: ModelEntity?
     private var rig: CharacterRig?
+    /// The pose last sent to the skinned meshes, reused while the pose doesn't change.
+    private var cachedLocals: [Transform] = []
+    private var cachedMatrices: [simd_float4x4] = []
+    /// Body shape (morph targets) baked into the current meshes. Rebuilding them is heavy, so
+    /// while a slider drags they are rebuilt at most every `morphInterval`, plus once at the end.
+    private var appliedMorphs: JSONValue?
+    private var lastMorphBuild: CFTimeInterval = 0
+    private var pendingMorph: SGObject?
+    private var morphTask: Task<Void, Never>?
+    private static let morphInterval: CFTimeInterval = 0.1
 
     init(id: String) {
         self.id = id
@@ -507,7 +635,7 @@ private final class SGNode {
 
     private func key(for o: SGObject) -> String {
         switch o.type {
-        case .character: "\(o.model)|\(o.morphTargets.sorted { $0.key < $1.key })|\(o.emotionPresetId ?? "")"
+        case .character: "\(o.model)|\(o.emotionPresetId ?? "")"     // body shape: see updateMorphs
         case .object, .attachable: o.model
         case .image: o.imageAttachmentIds.joined(separator: ",")
         case .volume: "\(o.volumeImageAttachmentIds)|\(o.numberOfLayers)|\(o.distanceBetweenLayers)|\(o.color)"
@@ -516,15 +644,19 @@ private final class SGNode {
     }
 
     func update(_ o: SGObject, viewport: SGViewport, selected: Bool, shading: SGShading, force: Bool, activeCamera: String, hideGizmos: Bool) {
+        outlineScale = viewport.outlineScale
+        let previous = last
         let k = key(for: o)
-        let rebuild = force || k != contentKey || last?.type != o.type
-        let restyle = rebuild || selected != self.selected || o.tintColor != last?.tintColor
-            || o.opacity != last?.opacity || o.color != last?.color
+        let rebuild = force || k != contentKey || previous?.type != o.type
+        let restyle = rebuild || selected != self.selected || o.tintColor != previous?.tintColor
+            || o.opacity != previous?.opacity || o.color != previous?.color
         self.selected = selected
         self.shading = shading
         if rebuild {
             contentKey = k
             build(o, viewport: viewport)
+        } else if o.type == .character, o.raw["morphTargets"] != appliedMorphs {
+            updateMorphs(o)
         }
         if restyle { style(o) }
         last = o
@@ -554,10 +686,19 @@ private final class SGNode {
             let s = rig.map { height / max($0.originalHeight, 0.01) } ?? 1
             content.scale = SIMD3(repeating: s)
             if let rig, let skinned {
-                let locals = rig.localTransforms(skeleton: o.skeleton, hands: o.handSkeleton, headScale: o.headScale)
-                skinned.jointTransforms = locals
-                for h in hulls { h.jointTransforms = locals }
-                viewport.record(character: o.id, rig: rig, matrices: rig.modelMatrices(locals), world: entity.transformMatrix(relativeTo: nil) * Transform(scale: content.scale).matrix)
+                // Re-posing re-uploads both skeletons: only when the pose itself changed, not
+                // on every camera move or edit elsewhere in the scene.
+                let poseChanged = rebuild || cachedMatrices.isEmpty
+                    || previous?.raw["skeleton"] != o.raw["skeleton"]
+                    || previous?.raw["handSkeleton"] != o.raw["handSkeleton"]
+                    || previous?.raw["headScale"] != o.raw["headScale"]
+                if poseChanged {
+                    cachedLocals = rig.localTransforms(skeleton: o.skeleton, hands: o.handSkeleton, headScale: o.headScale)
+                    skinned.jointTransforms = cachedLocals
+                    for h in hulls { h.jointTransforms = cachedLocals }
+                    cachedMatrices = rig.modelMatrices(cachedLocals)
+                }
+                viewport.record(character: o.id, rig: rig, matrices: cachedMatrices, world: entity.transformMatrix(relativeTo: nil) * Transform(scale: content.scale).matrix)
             }
         default:
             break
@@ -584,6 +725,8 @@ private final class SGNode {
         content = Entity()
         entity.addChild(content)
         hulls = []; bodies = []; skinned = nil; rig = nil; gizmo = nil
+        cachedLocals = []; cachedMatrices = []
+        morphTask?.cancel(); morphTask = nil; pendingMorph = nil
         let assets = SGAssets.shared
         switch o.type {
         case .object, .attachable:
@@ -604,8 +747,9 @@ private final class SGNode {
         case .character:
             guard let url = assets.library.modelURL(o.model, type: .character, projectFolder: viewport.projectFolder),
                   let rig = assets.rig(url) else { break }
-            let order = assets.library.characters.first { $0.id == o.model }?.morphTargets ?? ["ectomorphic", "mesomorphic", "endomorphic"]
-            guard let meshes = rig.meshes(morphs: o.morphTargets, order: order) else { break }
+            guard let meshes = rig.meshes(morphs: o.morphTargets, order: Self.morphOrder(o)) else { break }
+            appliedMorphs = o.raw["morphTargets"]
+            lastMorphBuild = CACurrentMediaTime()
             let body = ModelEntity(mesh: meshes.body, materials: [])
             let emotion = o.emotionPresetId.flatMap { assets.library.imageURL($0, type: .character, projectFolder: viewport.projectFolder) }
             body.components.set(SGPart(texture: rig.texture(emotion: emotion), color: [1, 1, 1, 1]))
@@ -650,7 +794,11 @@ private final class SGNode {
         case .group:
             break
         }
-        // Hit testing: a box around what we drew (cameras and lights use their gizmo).
+        updateCollision()
+    }
+
+    /// Hit testing: a box around what we drew (cameras and lights use their gizmo).
+    private func updateCollision() {
         let bounds = content.visualBounds(relativeTo: entity)
         if bounds.isEmpty == false, bounds.extents.x.isFinite {
             let e = simd_max(bounds.extents, SIMD3(repeating: 0.1))
@@ -658,6 +806,52 @@ private final class SGNode {
         } else {
             entity.components.remove(CollisionComponent.self)
         }
+    }
+
+    private static func morphOrder(_ o: SGObject) -> [String] {
+        SGAssets.shared.library.characters.first { $0.id == o.model }?.morphTargets ?? ["ectomorphic", "mesomorphic", "endomorphic"]
+    }
+
+    /// A new body shape: the first change is rebuilt at once, later ones at most every
+    /// `morphInterval`, and the last one always lands.
+    private func updateMorphs(_ o: SGObject) {
+        pendingMorph = o
+        let wait = Self.morphInterval - (CACurrentMediaTime() - lastMorphBuild)
+        if wait <= 0 {
+            morphTask?.cancel(); morphTask = nil
+            applyPendingMorph()
+            return
+        }
+        guard morphTask == nil else { return }
+        morphTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            morphTask = nil
+            applyPendingMorph()
+        }
+    }
+
+    /// Lands a waiting body shape now (before a snapshot).
+    func flushMorphs() {
+        morphTask?.cancel(); morphTask = nil
+        applyPendingMorph()
+    }
+
+    /// Swaps in meshes for the waiting body shape, keeping the entities, materials and pose.
+    private func applyPendingMorph() {
+        guard let o = pendingMorph else { return }
+        pendingMorph = nil
+        guard let rig, let skinned, let hull = hulls.first,
+              let meshes = rig.meshes(morphs: o.morphTargets, order: Self.morphOrder(o)) else { return }
+        appliedMorphs = o.raw["morphTargets"]
+        lastMorphBuild = CACurrentMediaTime()
+        skinned.model?.mesh = meshes.body
+        hull.model?.mesh = meshes.hull
+        if !cachedLocals.isEmpty {
+            skinned.jointTransforms = cachedLocals
+            hull.jointTransforms = cachedLocals
+        }
+        updateCollision()
     }
 
     private func style(_ o: SGObject) {
@@ -675,10 +869,20 @@ private final class SGNode {
         }
         let showHull = shading == .outline || selected
         for hull in hulls {
-            hull.model?.materials = [SGMaterials.outline(selected: selected)]
+            hull.model?.materials = [SGMaterials.outline(selected: selected, scale: outlineScale)]
             hull.isEnabled = showHull && !selectionHidden
         }
         if let gizmo { SGGizmos.highlight(gizmo, selected: selected) }
+    }
+
+    private var outlineScale: Float = 1
+
+    func setOutlineScale(_ scale: Float) {
+        guard scale != outlineScale else { return }
+        outlineScale = scale
+        for hull in hulls {
+            hull.model?.materials = [SGMaterials.outline(selected: selected && !selectionHidden, scale: scale)]
+        }
     }
 
     func setGizmoHidden(_ hidden: Bool) {
@@ -691,7 +895,7 @@ private final class SGNode {
         selectionHidden = hidden
         let showHull = shading == .outline || (selected && !hidden)
         for hull in hulls {
-            hull.model?.materials = [SGMaterials.outline(selected: selected && !hidden)]
+            hull.model?.materials = [SGMaterials.outline(selected: selected && !hidden, scale: outlineScale)]
             hull.isEnabled = showHull
         }
     }
@@ -705,15 +909,15 @@ struct SGPart: Component {
 
 enum SGMaterials {
     static func surface(texture: TextureResource?, color: SIMD4<Float>, tint: String, shading: SGShading, grayscale: Bool) -> any RealityKit.Material {
-        let base = UIColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: 1)
+        let base = PlatformColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: 1)
         switch shading {
         case .flat, .depth:
             var m = UnlitMaterial()
             if let texture, shading == .flat { m.color = .init(tint: base, texture: .init(texture)) }
-            else { m.color = .init(tint: shading == .depth ? UIColor(white: 0.85, alpha: 1) : base) }
+            else { m.color = .init(tint: shading == .depth ? PlatformColor(white: 0.85, alpha: 1) : base) }
             return m
         case .wireframe:
-            var m = UnlitMaterial(color: UIColor(white: 0.25, alpha: 1))
+            var m = UnlitMaterial(color: PlatformColor(white: 0.25, alpha: 1))
             m.triangleFillMode = .lines
             return m
         case .outline:
@@ -721,14 +925,41 @@ enum SGMaterials {
             if let texture { m.baseColor = .init(tint: base, texture: .init(texture)) } else { m.baseColor = .init(tint: base) }
             m.roughness = 0.95
             m.metallic = .init(floatLiteral: 0)
-            let t = UIColor(hex: tint)
+            let t = PlatformColor(hex: tint)
             if t != .black { m.emissiveColor = .init(color: t); m.emissiveIntensity = 0.6 }
             return m
         }
     }
 
-    static func outline(selected: Bool) -> any RealityKit.Material {
-        var m = UnlitMaterial(color: selected ? UIColor(Theme.tally) : .black)
+    /// An outline, `scale` times the desktop's weight: the live view passes the shot's share
+    /// of its height, so outlines measure against the shot frame as the desktop's do.
+    static func outline(selected: Bool, scale: Float = 1) -> any RealityKit.Material {
+        // Two materials per scale, made once (the scale changes only with the layout).
+        let key = OutlineKey(selected: selected, scale: Int((scale * 1000).rounded()))
+        if let m = outlines[key] { return m }
+        let m = makeOutline(selected ? PlatformColor(Theme.tally) : .black, thickness: outlineThickness * Float(key.scale) / 1000)
+        outlines[key] = m
+        return m
+    }
+
+    /// Outline weight as a share of the shot's clip space: a touch lighter than the desktop's
+    /// 0.008 (`outlineMaterial.js`).
+    static let outlineThickness: Float = 0.006
+    private struct OutlineKey: Hashable { var selected: Bool; var scale: Int }
+    private static var outlines: [OutlineKey: any RealityKit.Material] = [:]
+
+    /// The screen-sized outline (`SGOutline.metal`), or a plain one on the shell as built.
+    private static func makeOutline(_ color: PlatformColor, thickness: Float) -> any RealityKit.Material {
+        if let library = MTLCreateSystemDefaultDevice()?.makeDefaultLibrary(),
+           var m = try? CustomMaterial(surfaceShader: .init(named: "sgOutlineSurface", in: library),
+                                       geometryModifier: .init(named: "sgOutlineGeometry", in: library),
+                                       lightingModel: .unlit) {
+            m.baseColor = .init(tint: color)
+            m.custom.value = [thickness, 0, 0, 0]
+            m.faceCulling = .front
+            return m
+        }
+        var m = UnlitMaterial(color: color)
         m.faceCulling = .front
         return m
     }
@@ -743,7 +974,7 @@ enum SGMaterials {
 
     static func volume(texture: TextureResource?, color: Int, opacity: Double) -> any RealityKit.Material {
         var m = UnlitMaterial()
-        m.color = .init(tint: UIColor(rgb: color), texture: texture.map { .init($0) })
+        m.color = .init(tint: PlatformColor(rgb: color), texture: texture.map { .init($0) })
         m.faceCulling = .none
         m.blending = .transparent(opacity: .init(scale: Float(opacity), texture: texture.map { .init($0) }))
         return m
@@ -767,8 +998,8 @@ enum SGGizmos {
 
     static func light() -> Entity {
         let e = Entity()
-        let bulb = ModelEntity(mesh: .generateSphere(radius: 0.08), materials: [UnlitMaterial(color: UIColor(red: 0.55, green: 0.47, blue: 0.95, alpha: 1))])
-        let cone = ModelEntity(mesh: .generateCone(height: 0.16, radius: 0.08), materials: [UnlitMaterial(color: UIColor(red: 0.55, green: 0.47, blue: 0.95, alpha: 1))])
+        let bulb = ModelEntity(mesh: .generateSphere(radius: 0.08), materials: [UnlitMaterial(color: PlatformColor(red: 0.55, green: 0.47, blue: 0.95, alpha: 1))])
+        let cone = ModelEntity(mesh: .generateCone(height: 0.16, radius: 0.08), materials: [UnlitMaterial(color: PlatformColor(red: 0.55, green: 0.47, blue: 0.95, alpha: 1))])
         // Cones are built along +Y; flip so the tip shows the beam (down at tilt 0).
         cone.orientation = simd_quatf(angle: .pi, axis: [1, 0, 0])
         cone.position.y = -0.1
@@ -779,12 +1010,12 @@ enum SGGizmos {
 
     static func highlight(_ gizmo: Entity, selected: Bool) {
         for case let m as ModelEntity in gizmo.children {
-            if selected { m.model?.materials = [UnlitMaterial(color: UIColor(Theme.tally))] }
+            if selected { m.model?.materials = [UnlitMaterial(color: PlatformColor(Theme.tally))] }
         }
     }
 }
 
-extension UIColor {
+extension PlatformColor {
     convenience init(rgb: Int) {
         self.init(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
     }

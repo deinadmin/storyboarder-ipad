@@ -29,7 +29,7 @@ struct NewProjectSheet: View {
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.center)
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .hiddenNavigationBar()
         .sensoryFeedback(.selection, trigger: ratio)
     }
 
@@ -158,7 +158,7 @@ private struct AspectChip: View {
             }
         }
         .buttonStyle(.plain)
-        .hoverEffect(.lift)
+        .pointerLift()
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -174,7 +174,11 @@ struct SGPlanView: View {
     }
 
     private func hit(_ p: CGPoint, _ map: SGPlanMapping) -> String? {
-        let candidates = model.scene.all.filter { $0.visible && $0.type != .group && $0.type != .attachable }
+        // Locked objects (or ones in a locked group) are picked only from the scene list.
+        let candidates = model.scene.all.filter {
+            $0.visible && !$0.locked && $0.type != .group && $0.type != .attachable
+                && !($0.group.flatMap { model.scene[$0]?.locked } ?? false)
+        }
         let g = map.ground(p)
         let tolerance = max(0.35, 14 / map.scale)
         return candidates

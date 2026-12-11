@@ -45,7 +45,7 @@ struct LibraryView: View {
             }
             .scrollIndicators(.hidden)
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .hiddenNavigationBar()
         .task { await library.refresh() }
         .refreshable { await library.refresh() }
         .fullScreenCover(isPresented: $actions.showNewProject) {
@@ -59,6 +59,7 @@ struct LibraryView: View {
             .navigationTransition(.zoom(sourceID: Self.newProjectSource, in: namespace))
         }
         .projectImporter(isPresented: $actions.showOpen, onOpen: open)
+        .sheet(isPresented: $actions.showSettings) { SettingsView() }
         .overlay(alignment: .bottom) {
             if let working {
                 HStack(spacing: 10) {
@@ -116,6 +117,13 @@ struct LibraryView: View {
                 Spacer()
                 GlassEffectContainer(spacing: 12) {
                     HStack(spacing: 12) {
+                        Button { actions.showSettings = true } label: {
+                            Image(systemName: "gearshape")
+                                .frame(height: 22)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityLabel("Settings")
+                        .help("Settings")
                         Button { actions.showOpen = true } label: {
                             Label("Open", systemImage: "folder")
                                 .padding(.horizontal, 6)
@@ -293,7 +301,7 @@ struct ProjectCard: View {
             .padding(.horizontal, 4)
         }
         .contentShape(.rect)
-        .hoverEffect(.highlight)
+        .pointerHighlight()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(entry.name), \(subtitle)")
         .accessibilityAddTraits(.isButton)

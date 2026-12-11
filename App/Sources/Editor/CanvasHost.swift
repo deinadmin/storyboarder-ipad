@@ -24,6 +24,7 @@ struct CanvasHost: UIViewRepresentable {
     func makeUIView(context: Context) -> CanvasView {
         let view = CanvasView()
         view.engine = session.engine
+        view.maximumFrameRate = AppSettings.shared.drawingActiveFrameRate
         view.onUndo = { [session] in session.undo() }
         view.onRedo = { [session] in session.redo() }
         view.onPencilDoubleTap = { [session] in
@@ -53,6 +54,7 @@ struct CanvasHost: UIViewRepresentable {
         let ui = UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
         if view.fitInsets != ui { view.fitInsets = ui }
         view.inputMode = selecting ? .select : .draw
+        view.maximumFrameRate = AppSettings.shared.drawingActiveFrameRate
     }
 }
 

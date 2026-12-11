@@ -21,7 +21,7 @@ struct RoomBackground: View {
             Theme.stage
                 .opacity(dim)
             if dim > 0.01 {
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || ambientPaused)) { context in
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || ambientPaused || !AppSettings.shared.animatedBackground)) { context in
                     AmbientMesh(time: context.date.timeIntervalSinceReferenceDate, tint: tint)
                 }
                 .opacity(dim * 0.55)

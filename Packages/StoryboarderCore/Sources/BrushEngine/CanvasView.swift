@@ -65,6 +65,14 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
     private var dragStart: (point: CGPoint, transform: CGAffineTransform)?
     private var selectionGestureStart: (transform: CGAffineTransform, anchor: CGPoint)?
     private var displayLink: CADisplayLink?
+    /// The fastest the canvas refreshes: 120 on ProMotion displays, or 60 to save battery.
+    public var maximumFrameRate: Float = 120 {
+        didSet { if maximumFrameRate != oldValue { displayLink?.preferredFrameRateRange = frameRateRange } }
+    }
+    private var frameRateRange: CAFrameRateRange {
+        let top = max(60, maximumFrameRate)
+        return CAFrameRateRange(minimum: 60, maximum: top, preferred: top)
+    }
     private var needsRender = true
     private var viewportAnimation: ViewportAnimation?
 
@@ -137,7 +145,7 @@ public final class CanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInte
         guard let window else { return }
         metalLayer.contentsScale = window.screen.scale
         let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = frameRateRange
         link.add(to: .main, forMode: .common)
         displayLink = link
         setNeedsRender()

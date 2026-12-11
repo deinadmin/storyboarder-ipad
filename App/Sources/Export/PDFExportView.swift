@@ -74,10 +74,12 @@ struct PDFExportView: View {
     @State private var project: PDFProject?
     @State private var root: URL?
     @State private var pageCount = 1
-    @State private var pageToPreview = 0
-    @State private var preview: UIImage?
-    @State private var rendering = false
-    @State private var rotation = Double.random(in: -2...2)
+    /// The page the pager rests on; `nil` only mid-scroll between pages.
+    @State private var page: Int? = 0
+    /// Rendered pages, each tagged with the settings it was drawn with so a stale one stays
+    /// on screen (dimmed) until its replacement is ready.
+    @State private var previews: [Int: RenderedPage] = [:]
+    @State private var renderTask: Task<Void, Never>?
     @State private var busy = false
     @State private var shareURL: URL?
     @State private var exportError: String?
@@ -91,19 +93,18 @@ struct PDFExportView: View {
             settingsPane
                 .frame(width: 380)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background { RoomBackground(dim: RoomLevel.library) }
         .task {
             guard let made = await load() else { exportError = "The project couldn’t be read."; return }
             project = made.project
             root = made.root
-            await render()
+            scheduleRender()
         }
-        .onChange(of: config) { old, new in
+        .onChange(of: config) { _, new in
             Self.saveConfig(new)
-            withAnimation(.spring(duration: 0.5, bounce: 0.3)) { rotation = Double.random(in: -2...2) }
-            Task { await render() }
+            scheduleRender()
         }
-        .onChange(of: pageToPreview) { Task { await render() } }
+        .onChange(of: page) { scheduleRender() }
         .sheet(item: $shareURL) { url in
             ShareSheet(url: url).presentationDetents([.medium, .large])
         }
@@ -117,39 +118,59 @@ struct PDFExportView: View {
     // MARK: Preview
 
     private var previewPane: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 0) {
             HStack {
                 Button("Close", systemImage: "xmark", action: close)
                     .labelStyle(.iconOnly)
                     .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
                     .glassEffect(.regular.interactive(), in: .circle)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
             }
-            GeometryReader { geo in
-                let size = config.pageSize
-                let fit = min(geo.size.width / size.width, geo.size.height / size.height)
-                ZStack {
-                    Rectangle().fill(.white)
-                    if let preview {
-                        Image(uiImage: preview).resizable().interpolation(.high)
-                            .transition(.opacity)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(0..<pageCount, id: \.self) { index in
+                        pageView(index)
+                            .containerRelativeFrame(.horizontal)
                     }
                 }
-                .frame(width: size.width * fit, height: size.height * fit)
-                .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
-                .rotationEffect(.degrees(rotation))
-                .opacity(rendering ? 0.85 : 1)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(.easeInOut(duration: 0.2), value: rendering)
-                .animation(.spring(duration: 0.45, bounce: 0.2), value: config.orientation)
+                .scrollTargetLayout()
             }
-            .padding(.horizontal, 30)
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $page)
+            .scrollIndicators(.hidden)
             pagination
         }
-        .padding(24)
+        .padding([.horizontal, .bottom], 24)
+        .padding(.top, 13)   // level with the workspace's back button
         .frame(maxWidth: .infinity)
+    }
+
+    private func pageView(_ index: Int) -> some View {
+        let rendered = previews[index]
+        let stale = rendered?.config != config
+        return GeometryReader { geo in
+            let size = config.pageSize
+            let fit = min(geo.size.width / size.width, geo.size.height / size.height)
+            ZStack {
+                Rectangle().fill(.white)
+                if let image = rendered?.image {
+                    Image(uiImage: image).resizable().interpolation(.high)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: size.width * fit, height: size.height * fit)
+            .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+            .opacity(stale ? 0.85 : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeInOut(duration: 0.2), value: stale)
+            .animation(.spring(duration: 0.45, bounce: 0.2), value: config.orientation)
+        }
+        .padding(.horizontal, 30)
+        .padding(.top, 40)
+        .padding(.bottom, 44)   // room for the (downward-offset) shadow inside the scroll view's clip
     }
 
     private var pagination: some View {
@@ -157,7 +178,7 @@ struct PDFExportView: View {
             Button("Previous", systemImage: "chevron.left") { step(-1) }
                 .opacity(pageCount > 1 ? 1 : 0)
                 .keyboardShortcut(.leftArrow, modifiers: [])
-            Text("Page \(pageToPreview + 1) / \(pageCount)")
+            Text("Page \((page ?? 0) + 1) / \(pageCount)")
                 .font(Theme.mono(13))
                 .monospacedDigit()
                 .contentTransition(.numericText())
@@ -172,27 +193,44 @@ struct PDFExportView: View {
     /// Desktop wraps around at either end.
     private func step(_ delta: Int) {
         guard pageCount > 0 else { return }
-        withAnimation(.snappy) { pageToPreview = (pageToPreview + delta + pageCount) % pageCount }
+        let current = page ?? 0
+        withAnimation(.smooth(duration: 0.4)) { page = (current + delta + pageCount) % pageCount }
+    }
+
+    private struct RenderedPage {
+        var image: PlatformImage?
+        var config: PDFExportConfig
+    }
+
+    /// Restarts rendering for the current settings: the page on screen first, then its neighbours
+    /// so a swipe lands on a finished page.
+    private func scheduleRender() {
+        renderTask?.cancel()
+        renderTask = Task { await render() }
     }
 
     private func render() async {
         guard let project else { return }
-        rendering = true
         let config = config
-        let count = PDFExporter.pageCount(project, config: config)
-        pageCount = max(1, count)
-        if pageToPreview > pageCount - 1 { pageToPreview = pageCount - 1 }
-        let page = pageToPreview
-        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            let data = PDFExporter.generate(project, config: config, pages: page...page)
-            return Self.image(ofFirstPage: data, scale: 2.5)
-        }.value
-        guard config == self.config, page == pageToPreview else { return }   // superseded
-        withAnimation(.easeOut(duration: 0.15)) { preview = image }
-        rendering = false
+        let count = max(1, PDFExporter.pageCount(project, config: config))
+        if count != pageCount {
+            pageCount = count
+            previews = previews.filter { $0.key < count }
+        }
+        if (page ?? 0) > count - 1 { page = count - 1 }
+        guard let current = page else { return }
+        for index in [current, current + 1, current - 1] where (0..<count).contains(index) {
+            if previews[index]?.config == config { continue }
+            let image = await Task.detached(priority: .userInitiated) { () -> PlatformImage? in
+                let data = PDFExporter.generate(project, config: config, pages: index...index)
+                return Self.image(ofFirstPage: data, scale: 2.5)
+            }.value
+            guard !Task.isCancelled, config == self.config else { return }   // superseded
+            withAnimation(.easeOut(duration: 0.15)) { previews[index] = RenderedPage(image: image, config: config) }
+        }
     }
 
-    nonisolated private static func image(ofFirstPage data: Data, scale: CGFloat) -> UIImage? {
+    nonisolated private static func image(ofFirstPage data: Data, scale: CGFloat) -> PlatformImage? {
         guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider),
               let page = doc.page(at: 1) else { return nil }
         let box = page.getBoxRect(.mediaBox)
@@ -200,7 +238,7 @@ struct PDFExportView: View {
         format.scale = scale
         format.opaque = true
         return UIGraphicsImageRenderer(size: box.size, format: format).image { r in
-            UIColor.white.setFill()
+            PlatformColor.white.setFill()
             r.fill(CGRect(origin: .zero, size: box.size))
             let ctx = r.cgContext
             ctx.translateBy(x: 0, y: box.height)
@@ -299,29 +337,41 @@ struct PDFExportView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-
-            HStack(spacing: 12) {
-                Button {
-                    Task { await printPDF() }
-                } label: {
-                    Label("Print…", systemImage: "printer").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .keyboardShortcut("p", modifiers: .command)
-                Button {
-                    Task { await exportPDF() }
-                } label: {
-                    Label("Export PDF", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
-            }
-            .controlSize(.large)
-            .disabled(project == nil || busy)
-            .padding(20)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .safeAreaBar(edge: .bottom) { actionButtons }
         }
-        .background(.background.secondary)
     }
+
+    /// Floats over the bottom of the settings; the bar insets the form so its last section
+    /// scrolls clear, and the soft edge effect blurs what passes beneath.
+    private var actionButtons: some View {
+        HStack(spacing: 12) {
+            Button {
+                Task { await printPDF() }
+            } label: {
+                Label("Print…", systemImage: "printer")
+                    .frame(maxWidth: .infinity, minHeight: Self.actionLabelHeight)
+            }
+            .buttonStyle(.glass)
+            .keyboardShortcut("p", modifiers: .command)
+            Button {
+                Task { await exportPDF() }
+            } label: {
+                Label("Export PDF", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity, minHeight: Self.actionLabelHeight)
+            }
+            .buttonStyle(.glassProminent)
+            .keyboardShortcut(.defaultAction)
+        }
+        .controlSize(.large)
+        .disabled(project == nil || busy)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 20)
+        .padding(.top, 8)
+    }
+
+    /// Same for both buttons, whatever their symbols' heights, so the two read as one row.
+    private static let actionLabelHeight: CGFloat = 30
 
     private var presetBinding: Binding<String?> {
         Binding(get: { config.matchingPreset?.id },

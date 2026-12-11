@@ -8,7 +8,7 @@ extension Color {
 extension RGB {
     init(_ color: Color) {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        PlatformColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
         self.init(r: min(1, max(0, r)), g: min(1, max(0, g)), b: min(1, max(0, b)))
     }
 }
@@ -80,10 +80,9 @@ struct ToolRail: View {
         let settings = session.settings
         let erasing = session.tool == .eraser
         let current = session.selecting ? ToolColumn.lasso : (Tool.allCases.firstIndex(of: session.tool) ?? 0)
-        let dots = Tool.allCases.map { $0 == .eraser ? nil : (session.toolSettings[$0]?.color ?? $0.defaults.color) }
 
         return VStack(spacing: 12) {
-            ToolColumn(current: current, dots: dots)
+            ToolColumn(current: current)
                 .equatable()
 
             VStack(spacing: 14) {
@@ -151,8 +150,6 @@ private struct ToolColumn: View, Equatable {
     @Environment(ProjectSession.self) private var session
     /// The selected row: a tool's index, or `lasso`.
     let current: Int
-    /// Each tool's color dot (none for the eraser).
-    let dots: [RGB?]
     @Environment(\.colorScheme) private var scheme
 
     private static let row: CGFloat = 48
@@ -166,7 +163,7 @@ private struct ToolColumn: View, Equatable {
     private static let tools = Tool.allCases
     static var lasso: Int { tools.count }
 
-    static func == (a: Self, b: Self) -> Bool { a.current == b.current && a.dots == b.dots }
+    static func == (a: Self, b: Self) -> Bool { a.current == b.current }
 
     private static func center(_ i: Int) -> CGFloat {
         CGFloat(i) * row + row / 2 + (i >= lasso ? gap : 0)
@@ -195,7 +192,7 @@ private struct ToolColumn: View, Equatable {
     private func glyphs(tinted: Bool) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(Self.tools.enumerated()), id: \.element) { i, tool in
-                ToolGlyph(symbol: tool.symbol, dot: dots[i], tinted: tinted)
+                ToolGlyph(symbol: tool.symbol, tinted: tinted)
                     .equatable()
                     .frame(height: Self.row)
                     .help(tool.displayName)
@@ -206,7 +203,7 @@ private struct ToolColumn: View, Equatable {
             }
             Capsule().fill((scheme == .dark ? Color.white : Color.black).opacity(0.14))
                 .frame(width: 26, height: 1).frame(height: Self.gap)
-            ToolGlyph(symbol: "lasso", dot: nil, tinted: tinted)
+            ToolGlyph(symbol: "lasso", tinted: tinted)
                 .equatable()
                 .frame(height: Self.row)
                 .help("Lasso (L)")
@@ -229,34 +226,24 @@ private struct ToolColumn: View, Equatable {
     }
 }
 
-/// One tool's icon and color dot. Plain values only, so a slider tick or another tool's change
+/// One tool's icon. Plain values only, so a slider tick or another tool's change
 /// doesn't redraw it.
 private struct ToolGlyph: View, Equatable {
     let symbol: String
-    let dot: RGB?
     /// The copy drawn inside the selection lens.
     let tinted: Bool
     /// A fixed ink rather than `.primary`: masked, the glass's vibrant `.primary` comes out blank.
     @Environment(\.colorScheme) private var scheme
 
-    static func == (a: Self, b: Self) -> Bool { a.symbol == b.symbol && a.dot == b.dot && a.tinted == b.tinted }
+    static func == (a: Self, b: Self) -> Bool { a.symbol == b.symbol && a.tinted == b.tinted }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Image(systemName: symbol)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(tinted ? Theme.tally : scheme == .dark ? Color.white : Color.black)
-                .frame(width: 46, height: 46)
-            if let dot {
-                Circle()
-                    .fill(Color(dot))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1))
-                    .frame(width: 9, height: 9)
-                    .offset(x: -7, y: -7)
-            }
-        }
+        Image(systemName: symbol)
+            .font(.system(size: 19, weight: .medium))
+            .foregroundStyle(tinted ? Theme.tally : scheme == .dark ? Color.white : Color.black)
+            .frame(width: 46, height: 46)
         .contentShape(.circle)
-        .hoverEffect(.highlight)
+        .pointerHighlight()
     }
 }
 

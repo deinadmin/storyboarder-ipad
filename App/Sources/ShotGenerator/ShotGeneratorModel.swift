@@ -44,6 +44,7 @@ final class ShotGeneratorModel {
         scene = Self.loadScene(session: session, uid: boardUID)
         viewport.projectFolder = session.store.folderURL
         viewport.onCameraMoved = { [weak self] in self?.frameRevision &+= 1 }
+        viewport.onApplied = { [weak self] in self?.frameRevision &+= 1 }
         loadUserPresets()
         render()
     }
@@ -106,16 +107,17 @@ final class ShotGeneratorModel {
 
     // MARK: rendering
 
+    /// Hands the scene to the viewport, which applies at most one per frame; `frameRevision`
+    /// is bumped once it has (see `onApplied`).
     func render() {
         viewport.apply(scene, selection: selection)
-        frameRevision &+= 1
     }
 
     // MARK: edits & undo
 
     /// Applies an edit. Edits with the same `coalesce` key within a moment share one undo step
     /// (a drag, a slider).
-    func edit(_ coalesce: String? = nil, _ change: (inout SGScene) -> Void) {
+    func edit(_ coalesce: String? = nil, deferRender: Bool = false, _ change: (inout SGScene) -> Void) {
         let now = Date()
         if coalesce == nil || coalesce != coalesceKey || now.timeIntervalSince(coalesceTime) > 0.9 {
             undoStack.append(scene)
@@ -127,7 +129,20 @@ final class ShotGeneratorModel {
         change(&scene)
         dirty = true
         updateUndo()
-        render()
+        if deferRender { renderSoon() } else { render() }
+    }
+
+    @ObservationIgnored private var renderPending = false
+    /// Renders a frame later, so a toggle's own UI (its symbol transition) commits first and
+    /// isn't held up by the viewport's update.
+    private func renderSoon() {
+        guard !renderPending else { return }
+        renderPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+            guard let self else { return }
+            renderPending = false
+            render()
+        }
     }
 
     /// Ends a continuous gesture so the next one starts a fresh undo step.
@@ -454,8 +469,15 @@ final class ShotGeneratorModel {
         }
     }
 
-    func toggleVisible(_ id: String) { update(id) { $0.visible.toggle() } }
-    func toggleLocked(_ id: String) { update(id) { $0.locked.toggle() } }
+    func toggleVisible(_ id: String) { toggle(id) { $0.visible.toggle() } }
+    func toggleLocked(_ id: String) { toggle(id) { $0.locked.toggle() } }
+
+    private func toggle(_ id: String, _ change: (inout SGObject) -> Void) {
+        guard scene[id] != nil else { return }
+        edit(deferRender: true) { s in
+            if var o = s[id] { change(&o); s[id] = o }
+        }
+    }
 
     func setActiveCamera(_ id: String) {
         guard scene[id]?.type == .camera else { return }
@@ -771,7 +793,7 @@ final class ShotGeneratorModel {
     struct ExploredShot: Identifiable {
         let id = UUID()
         var camera: SGObject
-        var image: UIImage
+        var image: PlatformImage
         var label: String
     }
 

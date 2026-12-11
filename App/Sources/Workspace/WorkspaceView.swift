@@ -119,7 +119,7 @@ struct ProjectWorkspace: View {
             if phase == .active { script?.reload(force: false) }
         }
         .onDisappear { script?.stopWatching() }
-        .toolbar(.hidden, for: .navigationBar)
+        .hiddenNavigationBar()
         .task {
             do {
                 if let info = entry.script {
@@ -242,11 +242,19 @@ struct WorkspaceView: View {
                 ShotGeneratorStage(active: shown == .shotGenerator, flying: hidden(.shotGenerator))
                     .opacity(opacity(.shotGenerator))
             }
-            if shown == .overview {
-                // Keeps the title readable over boards scrolled under the top bar.
-                BoardsTopScrim(dim: dim, tint: session.ambientTint)
-                    .transition(.opacity.animation(.easeInOut(duration: 0.3)))
-            }
+            // Keeps the title readable over boards scrolled under the top bar. Always mounted
+            // and faded rather than inserted: a freshly made material draws its first frame
+            // light before it takes the room's appearance, which flashed when entering Boards.
+            // Faded through a mask, not `opacity`: a material drawn at partial opacity washes out
+            // light mid-fade, while a mask (like the scrim's own gradient) blends it cleanly.
+            BoardsTopScrim(dim: dim, tint: session.ambientTint)
+                .environment(\.ambientPaused, shown != .overview)
+                .mask {
+                    Rectangle()
+                        .opacity(shown == .overview ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.3), value: shown == .overview)
+                        .ignoresSafeArea()
+                }
             if mounted.contains(.screening) {
                 ScreeningView(active: shown == .screening, flying: hidden(.screening)) { from in
                     pulledFrom = from

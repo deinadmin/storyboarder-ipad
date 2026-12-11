@@ -98,8 +98,8 @@ private struct SGBodyPage: View {
                 Text("Tint").font(.system(size: 13))
                 Spacer()
                 ColorPicker("Tint", selection: Binding(
-                    get: { Color(uiColor: UIColor(hex: character.tintColor)) },
-                    set: { c in model.update(character.id, coalesce: "tint") { $0.tintColor = UIColor(c).hexString } }
+                    get: { Color(uiColor: PlatformColor(hex: character.tintColor)) },
+                    set: { c in model.update(character.id, coalesce: "tint") { $0.tintColor = PlatformColor(c).hexString } }
                 ), supportsOpacity: false).labelsHidden()
             }
             SGSlider(title: "Rotation", value: character.yaw, range: -.pi ... .pi, unit: .degrees) { v in
@@ -386,7 +386,7 @@ struct SGObjectLibrary: View {
                     TextField("Search objects", text: $search)
                         .textFieldStyle(.plain)
                         .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                        .noAutocapitalization()
                     if !search.isEmpty {
                         Button { search = "" } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)

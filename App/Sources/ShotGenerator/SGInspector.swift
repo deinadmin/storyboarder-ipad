@@ -91,8 +91,8 @@ private struct SGColorRow: View {
 
     var body: some View {
         ColorPicker(title, selection: Binding(
-            get: { Color(uiColor: UIColor(hex: hex)) },
-            set: { set(UIColor($0).hexString) }
+            get: { Color(uiColor: PlatformColor(hex: hex)) },
+            set: { set(PlatformColor($0).hexString) }
         ), supportsOpacity: false)
         .font(.system(size: 13))
     }
@@ -114,18 +114,58 @@ private struct SGHeader: View {
             ))
             .font(.system(size: 17, weight: .semibold))
             .textFieldStyle(.plain)
+            .disabled(object.locked)
             Spacer()
-            Button { model.toggleVisible(object.id) } label: {
-                Image(systemName: object.visible ? "eye" : "eye.slash")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(object.visible ? "Hide" : "Show")
-            Button { model.toggleLocked(object.id) } label: {
-                Image(systemName: object.locked ? "lock.fill" : "lock.open")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(object.locked ? "Unlock" : "Lock")
+            SGVisibilityToggle(object: object)
+            SGLockToggle(object: object)
         }
+    }
+}
+
+// MARK: - Lock & visibility
+
+extension View {
+    /// A locked object's properties stay readable but can't be changed.
+    func lockedForEditing(_ locked: Bool) -> some View {
+        disabled(locked)
+            .opacity(locked ? 0.45 : 1)
+            .animation(.easeInOut(duration: 0.2), value: locked)
+    }
+}
+
+/// The padlock: the shackle closes and opens (Magic Replace between the two fills).
+struct SGLockToggle: View {
+    @Environment(ShotGeneratorModel.self) private var model
+    var object: SGObject
+
+    var body: some View {
+        Button { model.toggleLocked(object.id) } label: {
+            Image(systemName: object.locked ? "lock.fill" : "lock.open.fill")
+                .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                // The open lock is wider (its shackle swings out to the right): pin the body
+                // to a fixed leading edge so only the shackle moves.
+                .frame(width: 22, alignment: .leading)
+                .animation(.snappy(duration: 0.25), value: object.locked)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(object.locked ? "Unlock" : "Lock")
+    }
+}
+
+/// The eye: the slash draws across and away (Magic Replace).
+struct SGVisibilityToggle: View {
+    @Environment(ShotGeneratorModel.self) private var model
+    var object: SGObject
+
+    var body: some View {
+        Button { model.toggleVisible(object.id) } label: {
+            Image(systemName: object.visible ? "eye" : "eye.slash")
+                .contentTransition(.symbolEffect(.replace.magic(fallback: .downUp.byLayer)))
+                .frame(width: 24)
+                .animation(.snappy(duration: 0.25), value: object.visible)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(object.visible ? "Hide" : "Show")
     }
 }
 
@@ -148,18 +188,21 @@ private struct SGSelectionInspector: View {
             }
         } else if let o = model.selected {
             SGHeader(object: o)
-            switch o.type {
-            case .camera: SGCameraInspector(camera: o)
-            case .character: SGCharacterInspector(character: o)
-            case .object: SGObjectInspector(object: o)
-            case .light: SGLightInspector(light: o)
-            case .volume: SGVolumeInspector(volume: o)
-            case .image: SGImageInspector(image: o)
-            case .attachable: SGAttachableInspector(attachable: o)
-            case .group:
-                Button("Ungroup", systemImage: "square.stack.3d.up.slash") { model.ungroup() }
-                    .buttonStyle(.bordered)
+            Group {
+                switch o.type {
+                case .camera: SGCameraInspector(camera: o)
+                case .character: SGCharacterInspector(character: o)
+                case .object: SGObjectInspector(object: o)
+                case .light: SGLightInspector(light: o)
+                case .volume: SGVolumeInspector(volume: o)
+                case .image: SGImageInspector(image: o)
+                case .attachable: SGAttachableInspector(attachable: o)
+                case .group:
+                    Button("Ungroup", systemImage: "square.stack.3d.up.slash") { model.ungroup() }
+                        .buttonStyle(.bordered)
+                }
             }
+            .lockedForEditing(o.locked)
             if o.type != .camera || model.scene.cameras.count > 1 {
                 HStack {
                     if o.type != .attachable {
@@ -167,6 +210,7 @@ private struct SGSelectionInspector: View {
                     }
                     Spacer()
                     Button("Delete", systemImage: "trash", role: .destructive) { model.deleteSelection() }
+                        .disabled(o.locked)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -176,6 +220,7 @@ private struct SGSelectionInspector: View {
             // Nothing selected: the shot's camera is what you're working with.
             SGHeader(object: cam)
             SGCameraInspector(camera: cam)
+                .lockedForEditing(cam.locked)
         }
     }
 }
@@ -355,8 +400,8 @@ private struct SGVolumeInspector: View {
             }
             SGSlider(title: "Opacity", value: volume.opacity, range: 0 ... 1, unit: .percent) { v in model.update(volume.id, coalesce: "o") { $0.opacity = v } }
             ColorPicker("Color", selection: Binding(
-                get: { Color(uiColor: UIColor(rgb: volume.color)) },
-                set: { c in model.update(volume.id, coalesce: "c") { $0.color = UIColor(c).rgbInt } }
+                get: { Color(uiColor: PlatformColor(rgb: volume.color)) },
+                set: { c in model.update(volume.id, coalesce: "c") { $0.color = PlatformColor(c).rgbInt } }
             ), supportsOpacity: false).font(.system(size: 13))
         }
         SGSection(title: "Size") {
@@ -438,6 +483,8 @@ private struct SGOutliner: View {
                 ForEach(model.scene.all.filter { $0.attachToId == o.id }) { row($0, depth: 1) }
             }
         }
+        // Rows reach out to the tab picker's edges (10pt in, against the panel's 16pt).
+        .padding(.horizontal, -6)
     }
 
     private func row(_ o: SGObject, depth: Int) -> some View {
@@ -453,16 +500,14 @@ private struct SGOutliner: View {
                 Text("LIVE").font(Theme.mono(9, weight: .bold)).foregroundStyle(Theme.tally)
             }
             Spacer()
-            Button { model.toggleLocked(o.id) } label: { Image(systemName: o.locked ? "lock.fill" : "lock.open").opacity(o.locked ? 1 : 0.35) }
-                .buttonStyle(.borderless)
-            Button { model.toggleVisible(o.id) } label: { Image(systemName: o.visible ? "eye" : "eye.slash").opacity(o.visible ? 0.6 : 1) }
-                .buttonStyle(.borderless)
+            SGLockToggle(object: o)
+            SGVisibilityToggle(object: o)
         }
         .font(.system(size: 14))
-        .padding(.leading, CGFloat(depth) * 22 + 8)
-        .padding(.trailing, 8)
+        .padding(.leading, CGFloat(depth) * 22 + 14)
+        .padding(.trailing, 14)
         .frame(height: 38)
-        .background(selected ? Theme.tally.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(selected ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
             if model.selection.contains(o.id), model.selection.count == 1 { model.selection = [] } else { model.selection = [o.id] }
@@ -498,8 +543,8 @@ private struct SGWorldInspector: View {
         SGSection(title: "Stage") {
             Toggle("Ground", isOn: Binding(get: { w.ground }, set: { v in model.updateWorld { $0.ground = v } })).tint(Theme.tally)
             ColorPicker("Background", selection: Binding(
-                get: { Color(uiColor: UIColor(rgb: w.backgroundColor)) },
-                set: { c in model.updateWorld(coalesce: "bg") { $0.backgroundColor = UIColor(c).rgbInt } }
+                get: { Color(uiColor: PlatformColor(rgb: w.backgroundColor)) },
+                set: { c in model.updateWorld(coalesce: "bg") { $0.backgroundColor = PlatformColor(c).rgbInt } }
             ), supportsOpacity: false)
             Toggle("Room", isOn: Binding(get: { w.roomVisible }, set: { v in model.updateWorld { $0.roomVisible = v } })).tint(Theme.tally)
             if w.roomVisible {

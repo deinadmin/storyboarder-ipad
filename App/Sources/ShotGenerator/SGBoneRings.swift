@@ -5,19 +5,33 @@ import ShotKit
 /// The desktop's bone rotation gizmo: three rings around the selected joint, one per local
 /// axis (X red, Y green, Z blue), and an outer grey ring that turns the bone about the line of
 /// sight. Drag along a ring to turn the bone about that axis. The half of each ring facing
-/// away from the camera is drawn faint, as on the desktop.
+/// away from the camera is drawn faint, as on the desktop. Joints IK can pull (hands, feet,
+/// head, …) also get the object gizmo's world-axis arrows: drag one to move the joint along it.
 struct SGBoneRings: View {
     @Environment(ShotGeneratorModel.self) private var model
     @Environment(\.sgShotFrame) private var shotFrame
     var character: String
     var bone: String
     @State private var drag: Drag?
+    @State private var move: Move?
+
+    /// An arrow being dragged: the joint's start and how far it has gone along the axis.
+    struct Move {
+        var axis: Int
+        var world: SIMD3<Float>
+        var startWorld: SIMD3<Float>
+        var perMetre: CGVector
+        var amount: Double = 0
+    }
 
     /// Radius of the axis rings on screen, and of the view ring.
     static let radius: CGFloat = 62
     static let viewRadius: CGFloat = 78
     /// How close to a ring a touch must start to grab it.
     static let grab: CGFloat = 22
+    /// Arrows start just outside the view ring.
+    static let arrowStart: CGFloat = 90
+    static let arrowEnd: CGFloat = 148
 
     enum Ring: Int, CaseIterable { case x, y, z, view
         var color: Color {
@@ -53,7 +67,11 @@ struct SGBoneRings: View {
         var worldRadius: Float
         var toCamera: SIMD3<Float>
         var outlines: [Outline]
+        var arrows: [SGObjectGizmo.Arrow]
     }
+
+    /// The IK handle for this joint, if it has one (only those can be moved).
+    private var ikHandle: SGPoseHandle? { SGPoseHandle.all.first { $0.bone == bone } }
 
     var body: some View {
         let _ = model.frameRevision
@@ -61,7 +79,13 @@ struct SGBoneRings: View {
         if let layout = layout() {
             Canvas { ctx, _ in draw(layout, in: &ctx) }
                 .overlay {
-                    if let drag {
+                    if let move {
+                        Text(String(format: "%+.2f m", move.amount))
+                            .font(Theme.mono(12, weight: .semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .glassEffect(.regular, in: .capsule)
+                            .position(x: layout.center.x, y: layout.center.y - Self.arrowEnd - 22)
+                    } else if let drag {
                         Text(String(format: "%+.0f°", drag.angle * 180 / .pi))
                             .font(Theme.mono(12, weight: .semibold))
                             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -69,7 +93,7 @@ struct SGBoneRings: View {
                             .position(x: layout.center.x, y: layout.center.y - Self.viewRadius - 22)
                     }
                 }
-                .contentShape(annulus(layout.center))
+                .contentShape(hitShape(layout))
                 .gesture(gesture(layout))
                 .accessibilityHidden(true)
         }
@@ -167,7 +191,21 @@ struct SGBoneRings: View {
         let u = m.upper3x3
         let axes = [u.columns.0, u.columns.1, u.columns.2].map { simd_normalize($0) }
         let outlines = Self.outlines(center: c, axes: axes, rings: [.x, .y, .z], radius: r, toCamera: toCamera, viewport: viewport)
-        return Layout(center: center, centerWorld: c, worldRadius: r, toCamera: toCamera, outlines: outlines)
+        let arrows = ikHandle == nil ? [] : SGObjectGizmo.arrows(at: c, screen: center, pxPerMetre: pxPerMetre,
+                                                                 from: Self.arrowStart, to: Self.arrowEnd, viewport: viewport)
+        return Layout(center: center, centerWorld: c, worldRadius: r, toCamera: toCamera, outlines: outlines, arrows: arrows)
+    }
+
+    /// The rings' annulus plus a band along each arrow.
+    private func hitShape(_ layout: Layout) -> Path {
+        guard !layout.arrows.isEmpty else { return annulus(layout.center) }
+        var lines = Path()
+        for a in layout.arrows {
+            lines.move(to: a.from)
+            lines.addLine(to: a.to)
+        }
+        let bands = lines.strokedPath(StrokeStyle(lineWidth: 2 * Self.grab, lineCap: .round))
+        return annulus(layout.center).union(bands)
     }
 
     private func annulus(_ c: CGPoint) -> Path {
@@ -189,11 +227,36 @@ struct SGBoneRings: View {
         // The view ring.
         let v = Self.viewRadius
         let c = layout.center
-        ctx.stroke(Path(ellipseIn: CGRect(x: c.x - v, y: c.y - v, width: 2 * v, height: 2 * v)),
-                   with: .color(color(.view).opacity(activeRing == nil || activeRing == .view ? 0.9 : 0.35)),
-                   lineWidth: width(.view))
+        let viewRing = Path(ellipseIn: CGRect(x: c.x - v, y: c.y - v, width: 2 * v, height: 2 * v))
+        // Rings recede while an arrow is dragged, and the other way round.
+        if move != nil {
+            ctx.stroke(viewRing, with: .color(Ring.view.color.opacity(0.2)), lineWidth: 2)
+            for o in layout.outlines { SGObjectGizmo.dim(o, in: &ctx) }
+        } else {
+            ctx.stroke(viewRing, with: .color(color(.view).opacity(activeRing == nil || activeRing == .view ? 0.9 : 0.35)),
+                       lineWidth: width(.view))
+            Self.stroke(layout.outlines, active: activeRing, in: &ctx)
+        }
 
-        Self.stroke(layout.outlines, active: activeRing, in: &ctx)
+        for a in layout.arrows {
+            let isActive = move?.axis == a.axis
+            let dimmed = (move != nil || drag != nil) && !isActive
+            let color = isActive ? Color.yellow : SGObjectGizmo.axisColors[a.axis]
+            SGObjectGizmo.drawArrow(a, color: color.opacity(dimmed ? 0.3 : 1), width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
+        }
+    }
+
+    /// The arrow a touch at `p` grabs, if it's nearer than any ring.
+    private func pickArrow(_ p: CGPoint, in layout: Layout) -> SGObjectGizmo.Arrow? {
+        var best: (SGObjectGizmo.Arrow, CGFloat)?
+        for a in layout.arrows {
+            let d = SGObjectGizmo.distance(p, segment: a.from, a.to)
+            if d < Self.grab, d < (best?.1 ?? .infinity) { best = (a, d) }
+        }
+        guard let best else { return nil }
+        let ring = Self.nearestRing(p, in: layout.outlines, within: Self.grab)?.distance ?? .infinity
+        let view = abs(hypot(p.x - layout.center.x, p.y - layout.center.y) - Self.viewRadius)
+        return best.1 <= min(ring, view) ? best.0 : nil
     }
 
     // MARK: interaction
@@ -211,6 +274,17 @@ struct SGBoneRings: View {
     private func gesture(_ layout: Layout) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onChanged { g in
+                if drag == nil, move == nil, let a = pickArrow(g.startLocation, in: layout) {
+                    move = Move(axis: a.axis, world: a.world, startWorld: layout.centerWorld, perMetre: a.perMetre)
+                    model.selectedBone = bone
+                }
+                if var m = move {
+                    guard let handle = ikHandle, let metres = SGObjectGizmo.metres(g.translation, perMetre: m.perMetre) else { return }
+                    m.amount = metres
+                    move = m
+                    model.dragJoint(handle, of: character, to: m.startWorld + m.world * Float(metres))
+                    return
+                }
                 if drag == nil {
                     guard let c = model.scene[character], let (ring, grabbed) = pick(g.startLocation, in: layout) else { return }
                     let start = model.boneRotation(bone, of: c)
@@ -240,6 +314,7 @@ struct SGBoneRings: View {
             }
             .onEnded { _ in
                 drag = nil
+                move = nil
                 model.endCoalescing()
             }
     }

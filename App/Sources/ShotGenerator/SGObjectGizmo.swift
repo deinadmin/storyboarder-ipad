@@ -105,27 +105,12 @@ struct SGObjectGizmo: View {
         let r = Float(Self.ringRadius) / pxPerMetre
         let toCamera = simd_normalize(cam.position - c)
 
-        // Arrows along the world axes, foreshortened like the desktop's.
-        var arrows: [Arrow] = []
-        let world: [SIMD3<Float>] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-        for (k, a) in world.enumerated() {
-            let lenWorld = Float(Self.arrowEnd) / pxPerMetre
-            guard let tip = viewport.project(c + a * lenWorld) else { continue }
-            let v = CGVector(dx: tip.x - center.x, dy: tip.y - center.y)
-            let len = hypot(v.dx, v.dy)
-            // Pointing at (or away from) the camera: too short to drag.
-            guard len > Self.arrowEnd * 0.3 else { continue }
-            let u = CGVector(dx: v.dx / len, dy: v.dy / len)
-            let startLen = min(Self.arrowStart, len * 0.6)
-            arrows.append(Arrow(axis: k, world: a,
-                                from: CGPoint(x: center.x + u.dx * startLen, y: center.y + u.dy * startLen),
-                                to: tip,
-                                perMetre: CGVector(dx: v.dx / CGFloat(lenWorld), dy: v.dy / CGFloat(lenWorld))))
-        }
+        let arrows = Self.arrows(at: c, screen: center, pxPerMetre: pxPerMetre,
+                                 from: Self.arrowStart, to: Self.arrowEnd, viewport: viewport)
 
         // Rings about the object's own axes.
         let q = o.orientation
-        let axes = world.map { q.act($0) }
+        let axes = Self.worldAxes.map { q.act($0) }
         let rings: [Ring] = o.type == .character || o.type == .volume ? [.y] : [.x, .y, .z]
         let outlines = SGBoneRings.outlines(center: c, axes: axes, rings: rings, radius: r, toCamera: toCamera, viewport: viewport)
         return Layout(id: o.id, center: center, centerWorld: c, worldRadius: r, arrows: arrows, outlines: outlines)
@@ -146,6 +131,30 @@ struct SGObjectGizmo: View {
         return lines.strokedPath(StrokeStyle(lineWidth: 2 * Self.grab, lineCap: .round, lineJoin: .round))
     }
 
+    static let worldAxes: [SIMD3<Float>] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+
+    /// Arrows along the world axes from `start` to `end` points out from a world point,
+    /// foreshortened like the desktop's. Shared with the joint rings.
+    static func arrows(at c: SIMD3<Float>, screen center: CGPoint, pxPerMetre: Float,
+                       from start: CGFloat, to end: CGFloat, viewport: SGViewport) -> [Arrow] {
+        var arrows: [Arrow] = []
+        for (k, a) in worldAxes.enumerated() {
+            let lenWorld = Float(end) / pxPerMetre
+            guard let tip = viewport.project(c + a * lenWorld) else { continue }
+            let v = CGVector(dx: tip.x - center.x, dy: tip.y - center.y)
+            let len = hypot(v.dx, v.dy)
+            // Pointing at (or away from) the camera: too short to drag.
+            guard len > end * 0.3 else { continue }
+            let u = CGVector(dx: v.dx / len, dy: v.dy / len)
+            let startLen = min(start, len * 0.6)
+            arrows.append(Arrow(axis: k, world: a,
+                                from: CGPoint(x: center.x + u.dx * startLen, y: center.y + u.dy * startLen),
+                                to: tip,
+                                perMetre: CGVector(dx: v.dx / CGFloat(lenWorld), dy: v.dy / CGFloat(lenWorld))))
+        }
+        return arrows
+    }
+
     // MARK: drawing
 
     private func draw(_ layout: Layout, in ctx: inout GraphicsContext) {
@@ -164,17 +173,17 @@ struct SGObjectGizmo: View {
             let isActive = active == .arrow(a.axis)
             let dimmed = active != nil && !isActive
             let color = isActive ? Color.yellow : Self.axisColors[a.axis]
-            drawArrow(a, color: color.opacity(dimmed ? 0.3 : 1), width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
+            Self.drawArrow(a, color: color.opacity(dimmed ? 0.3 : 1), width: isActive ? 4.5 : 3, shadow: !dimmed, in: &ctx)
         }
     }
 
-    private static func dim(_ o: SGBoneRings.Outline, in ctx: inout GraphicsContext) {
+    static func dim(_ o: SGBoneRings.Outline, in ctx: inout GraphicsContext) {
         var path = Path()
         path.addLines(o.points.map(\.point))
         ctx.stroke(path, with: .color(o.ring.color.opacity(0.2)), lineWidth: 2)
     }
 
-    private func drawArrow(_ a: Arrow, color: Color, width: CGFloat, shadow: Bool, in ctx: inout GraphicsContext) {
+    static func drawArrow(_ a: Arrow, color: Color, width: CGFloat, shadow: Bool, in ctx: inout GraphicsContext) {
         let dx = a.to.x - a.from.x, dy = a.to.y - a.from.y
         let len = max(hypot(dx, dy), 1)
         let u = CGVector(dx: dx / len, dy: dy / len), n = CGVector(dx: -u.dy, dy: u.dx)
@@ -201,7 +210,7 @@ struct SGObjectGizmo: View {
     private func pick(_ p: CGPoint, in layout: Layout) -> (Handle, SIMD3<Float>?)? {
         var best: (Handle, SIMD3<Float>?, CGFloat)?
         for a in layout.arrows {
-            let d = distance(p, segment: a.from, a.to)
+            let d = Self.distance(p, segment: a.from, a.to)
             if d < Self.grab, d < (best?.2 ?? .infinity) { best = (.arrow(a.axis), nil, d) }
         }
         if let r = SGBoneRings.nearestRing(p, in: layout.outlines, within: Self.grab), r.distance < (best?.2 ?? .infinity) {
@@ -210,11 +219,18 @@ struct SGObjectGizmo: View {
         return best.map { ($0.0, $0.1) }
     }
 
-    private func distance(_ p: CGPoint, segment a: CGPoint, _ b: CGPoint) -> CGFloat {
+    static func distance(_ p: CGPoint, segment a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x, dy = b.y - a.y
         let l2 = dx * dx + dy * dy
         let t = l2 > 0 ? max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0
         return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
+    /// A drag's share along an arrow, in metres.
+    static func metres(_ translation: CGSize, perMetre v: CGVector) -> Double? {
+        let l2 = Double(v.dx * v.dx + v.dy * v.dy)
+        guard l2 > 1e-6 else { return nil }
+        return Double(translation.width * v.dx + translation.height * v.dy) / l2
     }
 
     private func gesture(_ layout: Layout) -> some Gesture {
@@ -236,11 +252,7 @@ struct SGObjectGizmo: View {
                 guard var d = drag else { return }
                 switch d.handle {
                 case .arrow:
-                    // The drag's share along the arrow, in metres.
-                    let v = d.perMetre
-                    let l2 = Double(v.dx * v.dx + v.dy * v.dy)
-                    guard l2 > 1e-6 else { return }
-                    let metres = Double(g.translation.width * v.dx + g.translation.height * v.dy) / l2
+                    guard let metres = Self.metres(g.translation, perMetre: d.perMetre) else { return }
                     let step = metres - d.amount
                     d.amount = metres
                     drag = d

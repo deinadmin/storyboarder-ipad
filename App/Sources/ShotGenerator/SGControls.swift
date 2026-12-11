@@ -133,7 +133,7 @@ struct SGSlider: View {
         if editing {
             HStack(spacing: 2) {
                 TextField("", text: $text)
-                    .keyboardType(.numbersAndPunctuation)
+                    .numericKeyboard()
                     .multilineTextAlignment(.trailing)
                     .focused($focused)
                     .onSubmit(commit)

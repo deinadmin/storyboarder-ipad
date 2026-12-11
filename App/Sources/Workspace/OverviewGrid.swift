@@ -79,6 +79,7 @@ struct OverviewGrid: View {
                 session.select(index)
                 session.mode = .draw
             }
+            .contextMenu { BoardMenu(index: index) }
             // The card's layout slot: its picture sits at the top, full width, at the board's aspect.
             .background(
                 GeometryReader { g in
@@ -171,7 +172,7 @@ private struct OverviewCard: View {
         .opacity(active ? 1 : 0)
         .animation(OverviewGrid.fade(active), value: active)
         .contentShape(.rect)
-        .hoverEffect(.lift)
+        .pointerLift()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }

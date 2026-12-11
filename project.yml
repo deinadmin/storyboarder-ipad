@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.storyboarder
   deploymentTarget:
     iOS: "26.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -49,6 +50,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Storyboarder
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
@@ -81,7 +84,86 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Alternate
             LSItemContentTypes: [com.quote-unquote.fountain]
+  Storyboarder-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources/Assets.xcassets
+      - path: App/Resources/Samples
+        type: folder
+        buildPhase: resources
+      - path: App/Resources/ShotGenerator
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: StoryboarderCore
+        product: StoryboardKit
+      - package: StoryboarderCore
+        product: BrushEngine
+      - package: StoryboarderCore
+        product: ExportKit
+      - package: StoryboarderCore
+        product: ShotKit
+    entitlements:
+      path: App/Storyboarder-macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+        com.apple.security.device.audio-input: true
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_NAME: Storyboarder
+        PRODUCT_BUNDLE_IDENTIFIER: com.storyboarder.mac
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_PREVIEWS: YES
+        COMBINE_HIDPI_IMAGES: YES
+    info:
+      path: App/Info-macOS.plist
+      properties:
+        CFBundleDisplayName: Storyboarder
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.graphics-design
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSHumanReadableCopyright: Storyboarder
+        NSMicrophoneUsageDescription: Storyboarder records dialogue and sound for your boards.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.wonderunit.storyboarder
+            UTTypeDescription: Storyboarder Project
+            UTTypeConformsTo: [public.json, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [storyboarder]
+          - UTTypeIdentifier: com.quote-unquote.fountain
+            UTTypeDescription: Fountain Screenplay
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [fountain]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Storyboarder Project
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.wonderunit.storyboarder]
+          - CFBundleTypeName: Fountain Screenplay
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.quote-unquote.fountain]
 schemes:
+  Storyboarder-macOS:
+    build:
+      targets:
+        Storyboarder-macOS: all
+    run:
+      config: Debug
   Storyboarder:
     build:
       targets:

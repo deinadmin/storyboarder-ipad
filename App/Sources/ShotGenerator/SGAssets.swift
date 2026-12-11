@@ -93,7 +93,8 @@ final class SGAssets {
                     tex = texture(data: data, key: "\(url.path)#img\(img)")
                 }
                 guard let main = SGMesh.make(name: "\(i)-\(pi)", positions: pos, normals: nrm, uvs: p.uvs, indices: p.indices),
-                      let hull = SGMesh.make(name: "\(i)-\(pi)-hull", positions: SGMesh.extrude(pos, nrm, by: 0.012), normals: nrm, uvs: [], indices: p.indices)
+                      let hull = SGMesh.make(name: "\(i)-\(pi)-hull", positions: SGMesh.extrude(pos, nrm, by: SGMesh.hullBase),
+                                             normals: SGMesh.smoothNormals(pos, nrm), uvs: [], indices: p.indices)
                 else { continue }
                 parts.append(StaticPart(mesh: main, hull: hull, texture: tex, color: material?.baseColor ?? [1, 1, 1, 1]))
             }
@@ -107,7 +108,7 @@ final class SGAssets {
     /// A unit box sitting on the ground, like the desktop's built-in `box`.
     lazy var box: StaticModel = {
         let mesh = MeshResource.generateBox(size: 1)
-        let hull = MeshResource.generateBox(size: 1.024)
+        let hull = SGMesh.boxHull() ?? MeshResource.generateBox(size: 1.004)
         return StaticModel(parts: [StaticPart(mesh: mesh, hull: hull, texture: nil, color: [1, 1, 1, 1])],
                            bounds: BoundingBox(min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5]))
     }()
@@ -133,17 +134,53 @@ enum SGMesh {
         return try? MeshResource.generate(from: [d])
     }
 
+    /// How far the outline shell sits off the surface in the mesh itself. The outline's
+    /// visible width comes from `SGOutline.metal`, which pushes the shell out by a fixed share
+    /// of the screen as the desktop does; this only keeps the shell clear of the surface (and is
+    /// the whole outline if that shader can't load).
+    static let hullBase: Float = 0.002
+
     /// Pushes vertices out along their normals: the back faces of this shell draw the outline.
     static func extrude(_ positions: [SIMD3<Float>], _ normals: [SIMD3<Float>], by amount: Float) -> [SIMD3<Float>] {
         guard normals.count == positions.count else { return positions }
-        // Average normals of coincident vertices so hard edges don't split the shell.
+        let smooth = smoothNormals(positions, normals)
+        return zip(positions, smooth).map { $0 + $1 * amount }
+    }
+
+    /// Normals averaged over coincident vertices, so pushing the shell out along them doesn't
+    /// split it open at hard edges.
+    static func smoothNormals(_ positions: [SIMD3<Float>], _ normals: [SIMD3<Float>]) -> [SIMD3<Float>] {
+        guard normals.count == positions.count else { return normals }
         var shared: [SIMD3<Int32>: SIMD3<Float>] = [:]
         func key(_ p: SIMD3<Float>) -> SIMD3<Int32> { SIMD3(Int32((p.x * 10000).rounded()), Int32((p.y * 10000).rounded()), Int32((p.z * 10000).rounded())) }
         for (p, n) in zip(positions, normals) { shared[key(p), default: .zero] += n }
         return positions.map { p in
             let n = shared[key(p)] ?? .zero
-            return p + (simd_length(n) > 0 ? simd_normalize(n) : .zero) * amount
+            return simd_length(n) > 0 ? simd_normalize(n) : .zero
         }
+    }
+
+    /// A unit box's outline shell: eight shared corners with diagonal normals, so it grows
+    /// without opening at its edges.
+    static func boxHull() -> MeshResource? {
+        let s = 0.5 + hullBase
+        let corners: [SIMD3<Float>] = (0 ..< 8).map { i in
+            SIMD3(i & 1 == 0 ? -s : s, i & 2 == 0 ? -s : s, i & 4 == 0 ? -s : s)
+        }
+        let faces: [(SIMD3<Float>, [UInt32])] = [
+            ([1, 0, 0], [1, 3, 7, 5]), ([-1, 0, 0], [0, 4, 6, 2]),
+            ([0, 1, 0], [2, 6, 7, 3]), ([0, -1, 0], [0, 1, 5, 4]),
+            ([0, 0, 1], [4, 5, 7, 6]), ([0, 0, -1], [0, 2, 3, 1]),
+        ]
+        var indices: [UInt32] = []
+        for (n, q) in faces {
+            for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                let a = corners[Int(tri[0])], b = corners[Int(tri[1])], c = corners[Int(tri[2])]
+                // Wind each triangle to face out.
+                indices += simd_dot(simd_cross(b - a, c - a), n) >= 0 ? tri : [tri[0], tri[2], tri[1]]
+            }
+        }
+        return make(name: "box-hull", positions: corners, normals: corners.map(simd_normalize), uvs: [], indices: indices)
     }
 
     static func flatNormals(_ positions: [SIMD3<Float>], _ indices: [UInt32]) -> [SIMD3<Float>] {
@@ -268,7 +305,8 @@ final class CharacterRig {
         }
         nrm = nrm.map { simd_length($0) > 0 ? simd_normalize($0) : $0 }
         guard let body = makeSkinned(id: "body", positions: pos, normals: nrm, uvs: uvs),
-              let hull = makeSkinned(id: "hull", positions: SGMesh.extrude(pos, nrm, by: 0.008), normals: nrm, uvs: [])
+              let hull = makeSkinned(id: "hull", positions: SGMesh.extrude(pos, nrm, by: SGMesh.hullBase),
+                                     normals: SGMesh.smoothNormals(pos, nrm), uvs: [])
         else { return nil }
         return (body, hull)
     }

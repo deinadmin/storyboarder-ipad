@@ -11,6 +11,7 @@ import StoryboardKit
 final class AppActions {
     var showNewProject = false
     var showOpen = false
+    var showSettings = false
     /// Set while a project is open; closes it.
     @ObservationIgnored var closeProject: (() -> Void)?
     private(set) var projectOpen = false
@@ -45,6 +46,7 @@ final class AppActions {
 
     func newProject() { withLibrary { self.showNewProject = true } }
     func open() { withLibrary { self.showOpen = true } }
+    func settings() { withLibrary { self.showSettings = true } }
 }
 
 /// Sends a standard edit action (copy:, paste:, undo via the undo manager…) to whatever has
@@ -121,6 +123,10 @@ struct StoryboarderCommands: Commands {
     // MARK: File
 
     @CommandsBuilder private var file: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { actions.settings() }
+                .keyboardShortcut(",", modifiers: .command)
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Project…") { actions.newProject() }
                 .keyboardShortcut("n", modifiers: .command)

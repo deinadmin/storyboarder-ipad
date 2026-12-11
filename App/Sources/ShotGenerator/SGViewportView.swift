@@ -65,10 +65,11 @@ struct SGViewportView: UIViewRepresentable {
 
         private var viewport: SGViewport { model.viewport }
 
-        /// The object (or its group) a point lands on.
+        /// The object (or its group) a point lands on. Locked ones can't be picked here, only
+        /// from the scene list.
         private func pick(_ p: CGPoint) -> SGObject? {
-            guard let id = viewport.object(at: p), let o = model.scene[id] else { return nil }
-            if let g = o.group, let group = model.scene[g] { return group }
+            guard let id = viewport.object(at: p), let o = model.scene[id], !o.locked else { return nil }
+            if let g = o.group, let group = model.scene[g] { return group.locked ? nil : group }
             return o
         }
 

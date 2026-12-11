@@ -171,6 +171,6 @@ nonisolated enum ProjectActions {
     @MainActor static func showInFiles(_ entry: ProjectLibrary.Entry) {
         let path = entry.folderURL.absoluteString
         guard path.hasPrefix("file://"), let url = URL(string: "shareddocuments://" + path.dropFirst("file://".count)) else { return }
-        UIApplication.shared.open(url)
+        PlatformSystem.open(url)
     }
 }

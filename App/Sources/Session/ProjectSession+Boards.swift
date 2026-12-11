@@ -17,6 +17,18 @@ extension ProjectSession {
         }
     }
 
+    /// Appends an empty board after the last one and selects it.
+    func appendBoard() {
+        withAnimation(Theme.morph) {
+            recordBoards {
+                let insertAt = file.boards.count
+                let board = Board.make(index: insertAt, uid: UID.make(avoiding: existingUIDs))
+                file.boards.append(board)
+                currentIndex = insertAt
+            }
+        }
+    }
+
     /// Duplicates the current board, copying its layer files (desktop clears dialogue and notes).
     func duplicateBoard() async {
         guard let source = currentBoard else { return }

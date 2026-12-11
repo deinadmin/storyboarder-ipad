@@ -54,7 +54,7 @@ final class ScreeningPlayer {
             rebase()
             startCurrentBoard()
         }
-        UIApplication.shared.isIdleTimerDisabled = true
+        PlatformSystem.keepAwake(true)
         loop = Task { [weak self] in
             while let self, self.isPlaying, !Task.isCancelled {
                 self.tick()
@@ -70,7 +70,7 @@ final class ScreeningPlayer {
         isPlaying = false
         session?.sounds.stopAll()
         speech.stopSpeaking(at: .immediate)
-        UIApplication.shared.isIdleTimerDisabled = false
+        PlatformSystem.keepAwake(false)
     }
 
     // MARK: Scrubbing

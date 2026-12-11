@@ -256,7 +256,7 @@ private struct ScriptLineRow: View {
         }
         .contentShape(.rect(cornerRadius: 12))
         .onTapGesture { place(false) }
-        .hoverEffect(.highlight)
+        .pointerHighlight()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Puts this line on the current board")

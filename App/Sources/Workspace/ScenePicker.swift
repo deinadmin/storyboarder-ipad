@@ -60,7 +60,7 @@ private struct SceneGridSheet: View {
                 .onAppear { proxy.scrollTo(script.currentScene?.id, anchor: .center) }
             }
             .navigationTitle("Scenes")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

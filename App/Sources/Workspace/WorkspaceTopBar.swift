@@ -208,6 +208,12 @@ struct EditorActions: View {
                         session.pdfExportRequested = true
                     }
                     .modeGlass()
+
+                    iconButton("plus", "New Board", enabled: true) {
+                        session.appendBoard()
+                        session.mode = .draw
+                    }
+                    .modeGlass()
                 }
                 if mode == .shotGenerator {
                     let shot = session.shotGenerator

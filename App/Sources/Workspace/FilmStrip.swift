@@ -78,7 +78,7 @@ struct FilmStrip: View {
                             .onTapGesture {
                                 withAnimation(Theme.snap) { session.select(index) }
                             }
-                            .contextMenu { menu(index) }
+                            .contextMenu { BoardMenu(index: index) }
                             .onDrag {
                                 session.beginReorder()
                                 dragging = board.uid
@@ -332,21 +332,6 @@ struct FilmStrip: View {
     }
 }
 
-extension FilmStrip {
-    @ViewBuilder
-    private func menu(_ index: Int) -> some View {
-        Button("New Board After", systemImage: "plus.rectangle") { session.select(index); session.newBoard() }
-        Button("New Board Before", systemImage: "plus.rectangle.on.rectangle") { session.select(index); session.newBoard(before: true) }
-        Button("Duplicate", systemImage: "plus.square.on.square") { session.select(index); Task { await session.duplicateBoard() } }
-        Button(session.boards[index].newShot ? "Continue Previous Shot" : "Start New Shot", systemImage: "scissors") {
-            session.toggleNewShot(index)
-        }
-        Divider()
-        Button("Delete", systemImage: "trash", role: .destructive) { session.deleteBoards([index]) }
-            .disabled(session.boards.count < 2)
-    }
-}
-
 /// A still copy of a scene's frames, laid out like the live strip, for rolling its tape off the
 /// strip once the live strip has moved on to the next scene.
 private struct StillTape: View {
@@ -416,7 +401,7 @@ private struct AddBoardButton: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .hoverEffect(.lift)
+        .pointerLift()
         .accessibilityLabel("New board")
     }
 }
@@ -447,7 +432,7 @@ private struct StripFrame: View {
             .shadow(color: isCurrent ? Theme.tally.opacity(0.55) : .clear, radius: 10)
             .zIndex(isCurrent ? 1 : 0)
             .animation(Theme.snap, value: isCurrent)
-            .hoverEffect(.lift)
+            .pointerLift()
             .accessibilityElement()
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
@@ -469,5 +454,23 @@ private struct CutMarker: View {
             .frame(width: 2, height: height + 10)
             .padding(.horizontal, 3)
             .accessibilityHidden(true)
+    }
+}
+
+/// The actions on one board, shared by the film strip and the boards overview.
+struct BoardMenu: View {
+    @Environment(ProjectSession.self) private var session
+    let index: Int
+
+    var body: some View {
+        Button("New Board After", systemImage: "plus.rectangle") { session.select(index); session.newBoard() }
+        Button("New Board Before", systemImage: "plus.rectangle.on.rectangle") { session.select(index); session.newBoard(before: true) }
+        Button("Duplicate", systemImage: "plus.square.on.square") { session.select(index); Task { await session.duplicateBoard() } }
+        Button(session.boards[index].newShot ? "Continue Previous Shot" : "Start New Shot", systemImage: "scissors") {
+            session.toggleNewShot(index)
+        }
+        Divider()
+        Button("Delete", systemImage: "trash", role: .destructive) { session.deleteBoards([index]) }
+            .disabled(session.boards.count < 2)
     }
 }
